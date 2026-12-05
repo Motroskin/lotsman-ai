@@ -29,6 +29,7 @@ button{background:var(--n);color:#fff;border:0;border-radius:8px;padding:6px 12p
 Партий в год по направлению = объём × доля / партия на судно
 Рейсов на судно в год = судо-дни / круговой рейс
 Судов на направлении = партий в год / рейсов на судно в год (дробно — флот можно делить между направлениями)
+Судосуток в год = Σ партий × круговой рейс; судов = судосутки / доступные судо-дни
 Итого судов = ⌈ Σ судов × (1 + резерв) ⌉
 График: как меняется потребность, если круговые рейсы всех направлений удлинятся или сократятся (лёд, погода, очереди).</div>
 </div>
@@ -50,7 +51,7 @@ function calc(){
   const {per,tot}=need(1),res=+$('res').value||0,shares=routes.reduce((a,r)=>a+r.sh,0);
   [...$('tbl').querySelectorAll('tbody tr')].forEach((tr,i)=>{const c=tr.children;c[4].textContent=fmt(per[i].trips,2);c[5].textContent=fmt(per[i].cargoes,1);c[6].textContent=fmt(per[i].ships,2)});
   const total=Math.ceil(tot*(1+res/100)-1e-9);
-  $('kpi').innerHTML=`<div><small>Судов нужно (с резервом)</small><b>${total}</b></div><div><small>Без резерва (дробно)</small><b>${fmt(tot,2)}</b></div><div><small>Партий в год</small><b>${fmt(per.reduce((a,p)=>a+p.cargoes,0),0)}</b></div><div><small>Сумма долей</small><b style="color:${Math.abs(shares-100)<.01?'#1F3864':'#b3261e'}">${fmt(shares,0)}%</b></div>`;
+  $('kpi').innerHTML=`<div><small>Судов нужно (с резервом)</small><b>${total}</b></div><div><small>Без резерва (дробно)</small><b>${fmt(tot,2)}</b></div><div><small>Судосуток в год требуется</small><b>${fmt(routes.reduce((a,r,i)=>a+per[i].cargoes*r.t,0),0)}</b></div><div><small>Партий в год</small><b>${fmt(per.reduce((a,p)=>a+p.cargoes,0),0)}</b></div><div><small>Сумма долей</small><b style="color:${Math.abs(shares-100)<.01?'#1F3864':'#b3261e'}">${fmt(shares,0)}%</b></div>`;
   // чувствительность
   const W=760,H=240,P=40,ks=[];for(let k=0.7;k<=1.501;k+=0.05)ks.push(k);
   const ys=ks.map(k=>Math.ceil(need(k).tot*(1+res/100)-1e-9)),ymax=Math.max(...ys,1),ymin=Math.min(...ys);

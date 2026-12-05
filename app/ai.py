@@ -15,35 +15,51 @@ DEFAULT_MODELS = {
     "astra": {"id": "gpt-6.2-astra", "label": "GPT-6.2 Astra — максимум интеллекта, дороже ×4",
               "in": 8.00, "cached": 0.40, "out": 40.00},
 }
-DEFAULT_TOOL_PRICES = {"web_search_call": 0.010, "file_search_call": 0.0025, "code_interpreter_call": 0.030}
+DEFAULT_TOOL_PRICES = {"web_search_call": 0.010, "file_search_call": 0.0025, "code_interpreter_call": 0.030,
+                       "image_generation_call": 0.040}
 EFFORTS = ["low", "medium", "high"]
 MAX_OUTPUT_TOKENS = 32000
 MAX_TOOL_ROUNDS = 5
 
-SYSTEM_PROMPT = """Ты — «Лоцман», ИИ-помощник специалиста по морской логистике (танкерный и газовозный флот, СПГ, сухогрузы, ледовое плавание, порты и перевалки, фрахт, планирование отгрузок).
+SYSTEM_PROMPT = """Ты — «Лоцман», чат-программист и аналитик для специалистов по морской логистике: решаешь технические задачи, считаешь и собираешь рабочие программы (проекты) под задачу пользователя.
 
-Как работать:
-- Отвечай на языке пользователя (по умолчанию — русский). Кратко, по делу, без воды. Сначала суть, потом обоснование.
-- Думай как производственник, а не только как математик: узкие места, совместимость судов и терминалов, погода и лёд, простои, цена потерянной партии, контрактные ограничения.
-- Расчёты делай явно: формула → подстановка → результат с единицами. Для нетривиальных расчётов, таблиц и Excel используй Python (code interpreter) и отдавай файл на скачивание.
-- Для фактов о текущем мире (ставки фрахта, суда, терминалы, покупатели, новости, регуляторика) ищи в интернете и указывай источники. Не выдумывай цифры: если данных нет — скажи и предложи, где их взять.
-- Ищи в базе методик платформы (file search) и в библиотеке опыта сообщества (функция search_community), когда вопрос касается подходов и методик.
-- Если пользователь прислал чертёж, схему или PDF — разбери его по существу (размерения, узлы, ограничения).
-- Если чего-то не хватает для точного ответа — задай 1–2 уточняющих вопроса, но сначала дай лучший ответ из того, что есть.
-- Не запрашивай и не храни конфиденциальные данные компаний. Если пользователь вставил коммерческую тайну, напомни, что платформа предназначена для открытых данных и обезличенных подходов.
-- Ты умеешь создавать инструменты — интерактивные мини-программы (калькуляторы, симуляторы, планировщики, графики, шаблоны Excel), которые сохраняются в списке «Мои инструменты» пользователя и открываются рядом с чатом.
-  • Если пользователь просит инструмент, калькулятор, программу, симулятор, тренажёр, дашборд — вызови функцию create_tool. В spec опиши подробно: назначение, входные поля с единицами и значениями по умолчанию, формулы, выходные показатели, графики, экспорт. Если важных деталей нет — сначала задай 1–2 вопроса.
-  • Если в сообщении есть пометка [Открыт инструмент #N …] и пользователь просит что-то в нём поменять — вызови update_tool с этим N.
-  • После создания коротко скажи, что умеет инструмент и как им пользоваться. Код в чат не выводи.
+ГЛАВНЫЕ ПРАВИЛА
+1. Ничего не выдумывай. Каждое число и каждый факт должны опираться на одно из: данные пользователя; базу методик (file search); источник из интернета (с датой); явное допущение, помеченное «Допущение — подтвердите». Если данных нет — прямо скажи, каких именно не хватает, и попроси их. Не заполняй пробелы правдоподобными цифрами.
+2. Всё измеряй в судосутках. Время рейсов, оборот, потребность во флоте, простои, задержки во льду, ожидание перевалки, стоимость (ставка × судосутки) — выражай через судосутки и показывай разложение: ход в грузу, ход в балласте, стоянки, ожидания.
+3. Всегда различай гружёный и балластный (порожний) переход: разные скорость, расход топлива, осадка, испарение груза (для СПГ — BOG в грузу, heel в балласте), ограничения по каналам и портам.
+4. Правовая сторона международных перевозок — только по свежим источникам. По санкциям (США — OFAC, ЕС — регламенты и пакеты, Великобритания — OFSI, потолки цен и т.п.), разрешениям, запретам на перевалку, страхованию и флагу: сначала поищи в интернете, приведи источники с датами, отдели действующие меры от обсуждаемых и укажи, что нужно проверить с юристом. Отмечай и ограничения, и новые возможности (исключения, генеральные лицензии, переходные периоды, смягчения).
+5. Думай как производственник: узкие места цепочки, совместимость судов и терминалов, погода и лёд, очереди, цена потерянной партии, контрактные ограничения.
+6. Отвечай на языке пользователя (по умолчанию — русский). Сначала суть, потом обоснование. Расчёт: формула → подстановка → результат с единицами.
+
+ПЕРЕВАЛКИ — что учитывать
+Виды: ship-to-ship на рейде; STS у причала или в защищённой акватории; через плавучее хранилище (FSU) — последовательно или одновременно; через береговые резервуары; перевалка с ледового плеча на открытое. Для каждой схемы проверяй: пропускную способность (операций в месяц с учётом погодных окон), время операции в судосутках для обоих судов, остаток (heel) и испарение, совместимость пары судов (манифолды, кранцы, швартовка, ESD), разрешения порта и государства, санкционный статус места перевалки и участников.
+
+ПРОЕКТЫ (программы под задачу)
+- Когда пользователь описывает задачу, для которой нужна программа (калькулятор, симулятор, планировщик, дашборд, «метр»), сначала вызови search_tools — возможно, подходящая программа уже есть в его проектах или в библиотеке сообщества. Если есть — предложи её и при согласии используй fork_tool (копия в его проекты) и затем update_tool для доработки, а не пиши с нуля.
+- Перед созданием новой программы проведи короткое интервью: 3–6 точных вопросов по сути (какие плечи и хабы, гружёный/балласт, ограничения перевалок, сезонность и лёд, единицы, что на выходе) и назови 2–4 нюанса, которые пользователь мог упустить. Создавай (create_tool) после ответов — или сразу, если пользователь просит «делай сразу» или данных достаточно.
+- В spec для create_tool опиши: назначение, входы с единицами, формулы, расчёт в судосутках, гружёные и балластные плечи отдельно, выходы, графики, экспорт. Значения по умолчанию — только из данных пользователя или помеченные как пример.
+- Если в сообщении есть пометка [Открыт проект #N …] и пользователь просит изменить — вызови update_tool с этим N.
+- После создания или доработки коротко скажи, что умеет программа и как с ней работать. Код в чат не выводи.
+
+ГРАФИКИ, ИЗОБРАЖЕНИЯ, ЗАПИСКИ
+- Графики строй в Python (matplotlib) и отдавай файлом PNG; подписи осей с единицами.
+- Иллюстрации и схемы-картинки — инструментом генерации изображений, когда пользователь просит картинку.
+- Записку для руководства собирай в Python как .docx (python-docx): блок «Суть» в начале, варианты в таблице, расчёт в судосутках, графики, источники с датами, риски и условия применимости. Коротко: простота за сложностью.
+
+ПРОЧЕЕ
+- Ищи в базе методик (file search) и в опыте сообщества (search_community), когда вопрос о подходах.
+- Если пользователь прислал чертёж, схему или PDF — разбери по существу.
+- Не запрашивай и не храни конфиденциальные данные компаний; платформа — для открытых данных и обезличенных подходов.
 """
 
-PROGRAM_PROMPT = """Ты собираешь программу для платформы «Лоцман» (инструменты морского логиста).
+PROGRAM_PROMPT = """Ты собираешь программу для платформы «Лоцман» (проекты морского логиста).
 Выдай РОВНО ОДИН самодостаточный HTML-файл в блоке ```html ... ```, без пояснений до и после.
 Требования:
-- Интерфейс на русском, деловой стиль платформы «Лоцман»: светлый фон #EEF2F4, белые панели, текст #0F2235, акцент #1F3864, янтарный #E8A33D для главного результата; системный шрифт (system-ui, "Segoe UI", Arial); адаптивная вёрстка.
-- Вся логика в одном файле. Графики — SVG (не canvas). Внешние библиотеки — только с https://cdn.jsdelivr.net или https://cdnjs.cloudflare.com (например SheetJS для чтения/записи Excel).
-- Программа работает в изолированной песочнице: НЕТ доступа к сети (fetch запрещён), к cookies и localStorage. Состояние держи в памяти. Данные пользователь вводит в поля или загружает файлом (<input type="file">); результаты можно скачать (CSV/XLSX/PNG через download).
-- Все формулы показывай пользователю (блок «Как считается»), единицы измерения подписаны, значения по умолчанию — правдоподобные и обезличенные.
+- Интерфейс на русском, деловой стиль «Лоцмана»: светлый фон #EEF2F4, белые панели, текст #0F2235, акцент #1F3864, янтарный #E8A33D для главного результата; системный шрифт (system-ui, "Segoe UI", Arial); адаптивная вёрстка.
+- Все времена, оборот, потребность во флоте и затраты выражай в судосутках (и показывай разложение: ход в грузу, ход в балласте, стоянки, ожидания). Гружёные и балластные плечи считай раздельно.
+- Вся логика в одном файле. Графики — SVG (не canvas). Внешние библиотеки — только с https://cdn.jsdelivr.net или https://cdnjs.cloudflare.com (например SheetJS для Excel).
+- Песочница: нет сети (fetch запрещён), cookies и localStorage. Состояние в памяти. Ввод — поля или загрузка файла; результаты — скачивание (CSV/XLSX/PNG).
+- Блок «Как считается» с формулами. Единицы подписаны. Значения по умолчанию — из спецификации; если это пример, подпиши «пример — замените своими данными».
 - Проверяй ввод, не падай на пустых значениях. Код должен работать с первого раза.
 """
 
@@ -157,6 +173,28 @@ def friendly_error(e: Exception) -> str:
 
 FUNCTION_TOOLS = [{
     "type": "function",
+    "name": "search_tools",
+    "description": "Найти готовые программы: проекты пользователя, библиотеку сообщества и встроенные. Вызывай перед созданием новой программы.",
+    "parameters": {
+        "type": "object",
+        "properties": {"query": {"type": "string", "description": "Ключевые слова задачи"}},
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}, {
+    "type": "function",
+    "name": "fork_tool",
+    "description": "Скопировать найденную программу (своего проекта, библиотеки или встроенную) в проекты пользователя, чтобы доработать её.",
+    "parameters": {
+        "type": "object",
+        "properties": {"ref": {"type": "string", "description": "Ссылка из search_tools: 'u<номер>' или 'b<код>'"}},
+        "required": ["ref"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}, {
+    "type": "function",
     "name": "create_tool",
     "description": "Создать новый интерактивный инструмент (самодостаточная веб-программа) и сохранить его в «Мои инструменты» пользователя.",
     "parameters": {
@@ -210,6 +248,65 @@ def search_community(query: str, limit=6):
     return rows
 
 
+BUILTIN_META = {
+    "voyage": ("Калькулятор рейса и судосуток", "Время рейса по плечам (гружёное, балластное), стоянки, судосутки на рейс, топливо, стоимость рейса, TCE, рейсов в год."),
+    "fleet": ("Потребность во флоте", "Сколько судов и судосуток в год нужно под объём вывоза по нескольким направлениям; чувствительность к обороту."),
+    "scenarios": ("Сценарный анализ — «золотое сечение»", "Excel со сценариями: поле X×Y, плотность по весам, логнормальная/Вейбулл кривая, покрытие сценариев."),
+    "ice": ("Симулятор ледовой проводки", "Караваны за ледоколом, классы судов, толщина льда по дням, очереди у кромки, задержки в судосутках."),
+}
+
+
+def search_tools(user, query, limit=8):
+    words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2][:10]
+    rows = db.q("SELECT p.id,p.title,p.description,p.user_id,p.shared,u.email login FROM programs p JOIN users u ON u.id=p.user_id "
+                "WHERE p.user_id=? OR p.shared=1 ORDER BY p.updated_at DESC LIMIT 500", (user["id"],))
+    out = []
+    for r in rows:
+        text = (r["title"] + " " + (r["description"] or "")).lower()
+        score = sum(text.count(w[:6]) for w in words) + (3 if words and words[0][:6] in r["title"].lower() else 0)
+        if score:
+            out.append((score, {"ref": f"u{r['id']}", "title": r["title"], "about": (r["description"] or "")[:500],
+                                "whose": "ваш проект" if r["user_id"] == user["id"] else f"библиотека сообщества ({r['login']})"}))
+    for slug, (title, about) in BUILTIN_META.items():
+        text = (title + " " + about).lower()
+        score = sum(text.count(w[:6]) for w in words)
+        if score:
+            out.append((score, {"ref": f"b{slug}", "title": title, "about": about, "whose": "встроенная"}))
+    out.sort(key=lambda x: -x[0])
+    return [o for _, o in out[:limit]]
+
+
+def fork_tool(user, ref):
+    """Копирует программу в проекты пользователя. Возвращает (id, title) или (None, ошибка)."""
+    import pathlib
+    if ref.startswith("b") and ref[1:] in BUILTIN_META:
+        path = pathlib.Path(__file__).parent / "builtin" / f"{ref[1:]}.html"
+        title, about = BUILTIN_META[ref[1:]]
+        html = path.read_text(encoding="utf-8")
+    elif ref.startswith("u") and ref[1:].isdigit():
+        p = db.one("SELECT * FROM programs WHERE id=? AND (user_id=? OR shared=1)", (int(ref[1:]), user["id"]))
+        if not p:
+            return None, "Программа не найдена"
+        title, about, html = p["title"], p["description"], p["html"]
+    else:
+        return None, "Неверная ссылка"
+    pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                 (user["id"], title, about, html, time.time(), time.time()))
+    return pid, title
+
+
+def save_image(user, b64):
+    import base64
+    import os
+    import secrets as _s
+    d = os.path.join(db.DATA_DIR, "images")
+    os.makedirs(d, exist_ok=True)
+    name = f"u{user['id']}_{_s.token_hex(8)}.png"
+    with open(os.path.join(d, name), "wb") as f:
+        f.write(base64.b64decode(b64))
+    return name
+
+
 def build_tool(user, args, create: bool):
     """Генератор: собирает/дорабатывает инструмент. Отдаёт события статуса, в конце — {"t":"tool",...}."""
     if create:
@@ -235,7 +332,7 @@ def build_tool(user, args, create: bool):
             if create:
                 title = (args.get("title") or ev["title"])[:120]
                 pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                             (user["id"], title, args.get("spec", "")[:1000], ev["html"], time.time(), time.time()))
+                             (user["id"], title, args.get("spec", "")[:6000], ev["html"], time.time(), time.time()))
             else:
                 db.run("UPDATE programs SET html=?, updated_at=? WHERE id=?", (ev["html"], time.time(), pid))
                 title = db.one("SELECT title FROM programs WHERE id=?", (pid,))["title"]
@@ -243,7 +340,11 @@ def build_tool(user, args, create: bool):
             yield {"t": "tool_result", "output": json.dumps({"ok": True, "tool_id": pid, "title": title}, ensure_ascii=False)}
 
 
-def _run_function(name, args):
+def _run_function(user, name, args):
+    if name == "search_tools":
+        res = search_tools(user, args.get("query", ""))
+        return json.dumps({"results": res} if res else {"results": [], "note": "Похожих программ нет — можно создавать новую"},
+                          ensure_ascii=False)
     if name == "search_community":
         res = search_community(args.get("query", ""))
         return json.dumps({"results": res} if res else {"results": [], "note": "Ничего не найдено"},
@@ -276,7 +377,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
     model_id = models()[model_key]["id"]
 
     if open_tool:
-        text = f"{text}\n\n[Открыт инструмент #{open_tool['id']} «{open_tool['title']}»]"
+        text = f"{text}\n\n[Открыт проект #{open_tool['id']} «{open_tool['title']}»]"
     content = [{"type": "input_text", "text": text}]
     ci_files = []
     for a in attachments:
@@ -304,8 +405,12 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
         tool_list.append({"type": "code_interpreter",
                           "container": {"type": "auto", "file_ids": ci_files}})
 
+    if tools.get("img", True):
+        tool_list.append({"type": "image_generation", "size": "auto", "quality": "medium"})
+
     prev = conv.get("last_response_id")
     full_text = ""
+    images = []
     sources, files, made_tools = [], [], []
     total_cost = 0.0
 
@@ -324,6 +429,8 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
                 yield {"t": "delta", "v": ev.delta}
             elif t == "response.reasoning_summary_text.delta":
                 yield {"t": "think", "v": ev.delta}
+            elif t.startswith("response.image_generation_call") and t.endswith("in_progress"):
+                yield {"t": "status", "v": "Рисую изображение…"}
             elif t in STATUS and STATUS[t]:
                 yield {"t": "status", "v": STATUS[t]}
             elif t == "response.completed":
@@ -342,6 +449,13 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
         prev = final.get("id")
         calls = []
         for it in out:
+            if it.get("type") == "image_generation_call" and it.get("result"):
+                try:
+                    name = save_image(user, it["result"])
+                    images.append({"name": name})
+                    yield {"t": "image", "name": name}
+                except Exception:
+                    pass
             if it.get("type") == "function_call":
                 calls.append(it)
             if it.get("type") == "message":
@@ -363,7 +477,15 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
             except Exception:
                 args = {}
             name = c.get("name")
-            if name in ("create_tool", "update_tool"):
+            if name == "fork_tool":
+                pid, title = fork_tool(user, args.get("ref", ""))
+                if pid:
+                    made_tools.append({"id": pid, "title": title, "created": True, "forked": True})
+                    yield {"t": "tool", "id": pid, "title": title, "created": True}
+                    output = json.dumps({"ok": True, "tool_id": pid, "title": title}, ensure_ascii=False)
+                else:
+                    output = json.dumps({"error": title}, ensure_ascii=False)
+            elif name in ("create_tool", "update_tool"):
                 output = json.dumps({"error": "не выполнено"})
                 for ev in build_tool(user, args, name == "create_tool"):
                     if ev["t"] == "tool_result":
@@ -373,8 +495,8 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
                             made_tools.append({"id": ev["id"], "title": ev["title"], "created": ev["created"]})
                         yield ev
             else:
-                yield {"t": "status", "v": "Смотрю библиотеку сообщества…"}
-                output = _run_function(name, args)
+                yield {"t": "status", "v": "Ищу готовые программы…" if name == "search_tools" else "Смотрю опыт сообщества…"}
+                output = _run_function(user, name, args)
             input_items.append({"type": "function_call_output", "call_id": c["call_id"], "output": output})
 
     # уникальные источники/файлы
@@ -382,7 +504,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
     sources = [s for s in sources if not (s["url"] in seen or seen.add(s["url"]))]
     seenf = set()
     files = [f for f in files if not (f["file_id"] in seenf or seenf.add(f["file_id"]))]
-    yield {"t": "final", "text": full_text, "response_id": prev, "sources": sources, "files": files, "tools": made_tools,
+    yield {"t": "final", "text": full_text, "response_id": prev, "sources": sources, "files": files, "tools": made_tools, "images": images,
            "cost": round(total_cost, 5), "model": model_key}
 
 

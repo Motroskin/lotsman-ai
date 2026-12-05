@@ -30,7 +30,7 @@ button{background:var(--n);color:#fff;border:0;border-radius:8px;padding:7px 12p
 <label>Выгрузка, сут<input id="pd" type="number" value="1.5" step="0.1"></label>
 <label>Каналы, ожидания, сут<input id="pw" type="number" value="1" step="0.1"></label>
 <h3>Топливо</h3>
-<label>Расход в море, т/сут<input id="fc" type="number" value="110"></label>
+<label>Расход в море, т/сут (пример)<input id="fc" type="number" value="110"></label>
 <label>Расход на стоянке, т/сут<input id="fp" type="number" value="25"></label>
 <label>Цена топлива, $/т<input id="fpx" type="number" value="600"></label>
 <label>Доля топлива из груза (BOG), %<input id="bog" type="number" value="0"></label>
@@ -61,10 +61,10 @@ function calc(){
   const voyCost=fuelCost+v('port')+v('canal'), hireCost=rt*v('hire'), total=voyCost+hireCost;
   const tce=rt>0?(v('rev')-voyCost)/rt:0, perYear=rt>0?v('avail')/rt:0, unit=v('cq')>0?total/v('cq'):0;
   const u=$('cu').value;
-  $('kpi').innerHTML=[['Круговой рейс',fmt(rt)+' сут'],['Рейсов в год',fmt(perYear,2)],['TCE',fmt(tce,0)+' $/сут'],
+  $('kpi').innerHTML=[['Судосуток на рейс',fmt(rt)],['Из них гружёный / балласт',fmt(sl)+' / '+fmt(sb)],['Рейсов в год',fmt(perYear,2)],['TCE',fmt(tce,0)+' $/сут'],
    ['Полная стоимость рейса',fmt(total/1e6,2)+' млн $'],['Себестоимость доставки',fmt(unit,2)+' $/'+u],['Топливо',fmt(fuelT,0)+' т']]
    .map(([a,b])=>`<div><small>${a}</small><b>${b}</b></div>`).join('');
-  rows=[['Ходовое время в грузу, сут',sl],['Ходовое время в балласте, сут',sb],['Стоянки и ожидания, сут',port],['Круговой рейс, сут',rt],
+  rows=[['Ход в грузу, судосут',sl],['Ход в балласте, судосут',sb],['Стоянки и ожидания, судосут',port],['Круговой рейс, судосут',rt],
    ['Топливо, т',fuelT],['Стоимость топлива, $',fuelCost],['Порты и каналы, $',v('port')+v('canal')],['Рейсовые расходы, $',voyCost],
    ['Аренда судна за рейс, $',hireCost],['Полная стоимость рейса, $',total],['TCE, $/сут',tce],['Рейсов в год',perYear],['Себестоимость, $/'+u,unit]];
   $('tbl').innerHTML='<tr><th>Показатель</th><th class="r">Значение</th></tr>'+rows.map(r=>`<tr><td>${r[0]}</td><td class="r">${fmt(r[1],r[1]>1000?0:2)}</td></tr>`).join('');

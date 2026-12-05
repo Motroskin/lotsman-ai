@@ -252,3 +252,8 @@ table.list input{width:84px;padding:4px 6px;border:1px solid var(--rule);border-
 body,.btn,.rail button.nav,.tabs button{font-size-adjust:none}
 .page-head h2{font-size:32px}
 .empty h3{font-size:34px}
+
+.genimg{margin:12px 0 0;max-width:520px}
+.genimg img{display:block;width:100%;border-radius:var(--r-sheet);border:1px solid var(--rule)}
+.genimg figcaption{font-size:14px;margin-top:4px}
+a.iconbtn{text-decoration:none}

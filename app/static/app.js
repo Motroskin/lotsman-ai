@@ -4,7 +4,7 @@
 const $app = document.getElementById("app");
 const S = { user: null, me: null, convId: null, busy: false, atts: [], drawerTab: "chats",
   tool: null, toolMax: false, prefill: "",
-  model: "sol", effort: "medium", tools: { web: true, kb: true, code: true } };
+  model: "sol", effort: "medium", tools: { web: true, kb: true, code: true, img: true } };
 
 /* ---------- утилиты ---------- */
 function h(tag, attrs = {}, ...kids) {
@@ -32,6 +32,7 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   dl: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
 };
 function icon(name) { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.innerHTML = ICONS[name]; return s; }
 async function api(path, opts = {}) {
@@ -202,7 +203,7 @@ async function drawHeroMap() {
 }
 
 /* ---------- каркас ---------- */
-const NAV = [["chat", "chat", "Ассистент"], ["tools", "tools", "Инструменты"], ["map", "map", "Карта"], ["news", "news", "Новости"],
+const NAV = [["chat", "chat", "Ассистент"], ["tools", "tools", "Проекты"], ["map", "map", "Карта"], ["news", "news", "Новости"],
   ["knowledge", "book", "Знания"], ["account", "user", "Кабинет"], ["admin", "gear", "Админка", true]];
 let $main, $rail, $meter;
 function renderShell() {
@@ -245,17 +246,17 @@ function route() {
 let $wb, $list, $msgs, $input, $attsBox, $send, $toolpane, $openNote;
 const BUILTIN_NAMES = { voyage: "Калькулятор рейса и судосуток", fleet: "Потребность во флоте", scenarios: "Сценарный анализ — «золотое сечение»", ice: "Симулятор ледовой проводки" };
 const STARTERS = [
-  ["Сделать инструмент", "Сделай калькулятор испарения СПГ в рейсе: вместимость, BOR, дни в пути, heel, график остатка по дням и выгрузка в Excel"],
-  ["Посчитать рейс", "Посчитай судосутки и TCE рейса газовоза 174 тыс. м³ на плече 6 500 миль при 17 узлах; ставка $60 тыс./сут"],
-  ["Найти и свести", "Найди свежие публикации о ставках фрахта СПГ-газовозов и сведи тренд за последний месяц с источниками"],
-  ["Собрать Excel", "Собери Excel-шаблон годовой программы поставок: месяцы, партии, суда, окна погрузки, проверка с контрактным объёмом"],
+  ["Собрать «флотометр»", "Хочу программу, которая считает, сколько судов и судосуток нужно под план вывоза с перевалкой через хаб. Задай вопросы, что нужно учесть"],
+  ["Проверить маршрут на санкции", "Какие действующие санкционные ограничения и возможности касаются перевалки СПГ в европейском порту? Дай источники с датами"],
+  ["Посчитать рейс в судосутках", "Разложи рейс газовоза на судосутки: гружёное плечо 6 500 миль, балласт обратно, 17 уз, стоянки по 1,5 сут. Каких данных не хватает?"],
+  ["Записка с графиками", "Подготовь записку для руководства в Word с графиком: сравнение двух схем перевалки в судосутках. Сначала спроси исходные данные"],
 ];
 async function viewAssistant(convId) {
   S.convId = convId;
   $list = h("div", { class: "list" });
   const tabs = h("div", { class: "tabs", role: "tablist" },
     h("button", { class: S.drawerTab === "chats" ? "on" : "", onclick: () => { S.drawerTab = "chats"; paintTabs(); loadDrawer(); } }, "Диалоги"),
-    h("button", { class: S.drawerTab === "tools" ? "on" : "", onclick: () => { S.drawerTab = "tools"; paintTabs(); loadDrawer(); } }, "Мои инструменты"));
+    h("button", { class: S.drawerTab === "tools" ? "on" : "", onclick: () => { S.drawerTab = "tools"; paintTabs(); loadDrawer(); } }, "Проекты"));
   function paintTabs() { tabs.children[0].className = S.drawerTab === "chats" ? "on" : ""; tabs.children[1].className = S.drawerTab === "tools" ? "on" : ""; }
   const drawer = h("aside", { class: "drawer" }, h("div", { class: "top" },
     h("button", { class: "btn block", onclick: () => { S.tool = null; go("#/chat"); } }, "Новый диалог"), tabs), $list);
@@ -263,7 +264,7 @@ async function viewAssistant(convId) {
   $msgs = h("div", { class: "msgs" });
   $attsBox = h("div", { class: "atts" });
   $openNote = h("div", { class: "opentool", style: "display:none" });
-  $input = h("textarea", { placeholder: "Спросите или попросите сделать инструмент. Enter — отправить, Shift+Enter — новая строка", "aria-label": "Сообщение",
+  $input = h("textarea", { placeholder: "Опишите задачу или попросите программу. Enter — отправить, Shift+Enter — новая строка", "aria-label": "Сообщение",
     oninput: autoGrow, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } } });
   $send = h("button", { class: "btn", onclick: send }, "Отправить");
   const fileInp = h("input", { type: "file", multiple: true, style: "display:none",
@@ -277,7 +278,7 @@ async function viewAssistant(convId) {
     h("input", { type: "checkbox", checked: S.tools[key], onchange: e => { S.tools[key] = e.target.checked; c.classList.toggle("on", e.target.checked); } }), label); return c; };
   const thread = h("section", { class: "thread" }, $msgs, h("div", { class: "composer" }, $openNote, h("div", { class: "box" }, $attsBox, $input,
     h("div", { class: "ctl" }, h("button", { class: "btn ghost small", onclick: () => fileInp.click(), title: "Чертёж, PDF, Excel, фото" }, "Файл"), fileInp,
-      modelSel, effSel, chip("web", "Интернет"), chip("kb", "Методики"), chip("code", "Python"), h("span", { style: "flex:1" }), $send))));
+      modelSel, effSel, chip("web", "Интернет"), chip("kb", "Методики"), chip("code", "Python"), chip("img", "Картинки"), h("span", { style: "flex:1" }), $send))));
   $toolpane = h("section", { class: "toolpane" });
   $wb = h("div", { class: "workbench" }, drawer, thread, $toolpane);
   $main.replaceChildren($wb);
@@ -294,8 +295,8 @@ async function viewAssistant(convId) {
       scrollDown();
     } catch (e) { toast(e.message, true); go("#/chat"); }
   } else {
-    $msgs.append(h("div", { class: "empty" }, h("h3", {}, "С чего начнём?"),
-      h("p", {}, "Задайте вопрос или опишите инструмент, который нужен. Готовые инструменты появляются в списке слева и открываются рядом с чатом — там их можно дорабатывать словами."),
+    $msgs.append(h("div", { class: "empty" }, h("h3", {}, "Опишите техническую задачу"),
+      h("p", {}, "Лоцман задаст вопросы, подсветит нюансы и посчитает в судосутках — или соберёт под задачу программу. Программы сохраняются в «Проектах»: их можно дорабатывать словами, запускать, выгружать и публиковать для других. Цифры без источника Лоцман не придумывает и попросит данные."),
       h("div", { class: "starters" }, ...STARTERS.map(([t, s]) => h("button", { onclick: () => { $input.value = s; autoGrow.call($input); $input.focus(); } }, h("b", {}, t), s)))));
   }
   $input.focus();
@@ -316,8 +317,9 @@ async function loadDrawer() {
     const it = (kind, id, title, sub) => h("div", { class: "item" + (cur === kind + id ? " on" : ""), onclick: () => openTool(kind, String(id)) },
       h("span", { class: "t" }, title, sub ? h("small", {}, sub) : null));
     $list.replaceChildren(h("div", { class: "group" }, "Созданные вами"),
-      ...(d.mine.length ? d.mine.map(p => it("u", p.id, p.title, fmtDate(p.updated_at))) : [h("p", { class: "note", style: "padding:2px 10px" }, "Пока пусто. Попросите в чате: «сделай инструмент…»")]),
-      h("div", { class: "group" }, "Встроенные"), ...d.builtin.map(b => it("b", b.slug, b.title)));
+      ...(d.mine.length ? d.mine.map(p => it("u", p.id, p.title, fmtDate(p.updated_at))) : [h("p", { class: "note", style: "padding:2px 10px" }, "Пока пусто. Опишите задачу в чате — Лоцман соберёт программу.")]),
+      ...(d.shared.length ? [h("div", { class: "group" }, "Библиотека сообщества"), ...d.shared.slice(0, 30).map(p => it("u", p.id, p.title, p.author))] : []),
+      h("div", { class: "group" }, "Базовые"), ...d.builtin.map(b => it("b", b.slug, b.title)));
   }
 }
 function openTool(kind, id) { S.tool = { kind, id }; S.toolMax = false; S.drawerTab = "tools"; paintTool(); loadDrawer(); }
@@ -326,7 +328,7 @@ async function paintTool() {
   if (!S.tool) { $wb.className = "workbench"; $toolpane.replaceChildren(); $openNote.style.display = "none"; return; }
   $wb.className = "workbench with-tool" + (S.toolMax ? " tool-max" : "");
   const t = S.tool;
-  let title = BUILTIN_NAMES[t.id] || "Инструмент", own = false, p = null;
+  let title = BUILTIN_NAMES[t.id] || "Проект", own = false, p = null;
   if (t.kind === "u") {
     try { p = await api("/api/programs/" + t.id); title = p.title; own = p.own; } catch (e) { toast(e.message, true); S.tool = null; return paintTool(); }
   }
@@ -334,19 +336,30 @@ async function paintTool() {
   const src = t.kind === "b" ? "/run/builtin/" + t.id : "/run/program/" + t.id + "?v=" + Date.now();
   const btns = [];
   if (p && own) btns.push(h("button", { class: "iconbtn", title: "Название и публикация", "aria-label": "Свойства", onclick: () => editMeta(p) }, icon("edit")));
-  if (p) btns.push(h("button", { class: "iconbtn", title: "Скачать HTML", "aria-label": "Скачать", onclick: () => { const a = h("a", { href: URL.createObjectURL(new Blob([p.html], { type: "text/html" })), download: (p.title || "tool") + ".html" }); a.click(); } }, icon("dl")));
+  if (p) btns.push(h("button", { class: "iconbtn", title: "Выгрузить", "aria-label": "Выгрузить", onclick: () => exportProject(p) }, icon("dl")));
+  btns.push(h("a", { class: "iconbtn", title: "Запустить в отдельной вкладке", "aria-label": "Запустить отдельно", href: src, target: "_blank", rel: "noopener" }, icon("ext")));
   if (p && !own) btns.push(h("button", { class: "btn ghost small", onclick: async () => { const r = await api(`/api/programs/${p.id}/copy`, { method: "POST" }); openTool("u", String(r.id)); } }, "Скопировать себе"));
   btns.push(h("button", { class: "iconbtn", title: S.toolMax ? "Вернуть чат" : "На весь экран", "aria-label": "Размер", onclick: () => { S.toolMax = !S.toolMax; paintTool(); } }, icon(S.toolMax ? "min" : "max")));
   btns.push(h("button", { class: "iconbtn", title: "Закрыть", "aria-label": "Закрыть инструмент", onclick: () => { S.tool = null; paintTool(); loadDrawer(); } }, icon("close")));
   $toolpane.replaceChildren(h("div", { class: "head" }, h("h3", {}, title), ...btns),
     h("iframe", { src, sandbox: "allow-scripts allow-downloads allow-modals", title }));
-  if (own) { $openNote.style.display = ""; $openNote.textContent = `Открыт «${title}». Напишите, что изменить, — Лоцман доработает инструмент.`; }
+  if (own) { $openNote.style.display = ""; $openNote.textContent = `Открыт проект «${title}». Напишите, что изменить, — Лоцман доработает его.`; }
   else $openNote.style.display = "none";
+}
+function download(name, data, type) { const a = h("a", { href: URL.createObjectURL(new Blob([data], { type })), download: name }); a.click(); }
+function safeName(t) { return (t || "project").replace(/[^\p{L}\p{N} ._-]+/gu, "").trim().slice(0, 80) || "project"; }
+function exportProject(p) {
+  const base = safeName(p.title);
+  const spec = `# ${p.title}\n\nАвтор: ${p.author || ""}\nОбновлён: ${new Date((p.updated_at || 0) * 1000).toLocaleString("ru-RU")}\n\n## Задача и спецификация\n\n${p.description || "—"}\n\n---\nСоздано на платформе «Лоцман» (lotsmanai.com).\n`;
+  modal("Выгрузить проект", h("div", {}, h("p", { class: "note", style: "margin-top:0" }, "Программа — один HTML-файл: открывается в любом браузере без интернета (кроме библиотек, которые она подгружает). Спецификация — описание задачи и формул, по которому Лоцман собирал программу.")),
+    close => [h("button", { class: "btn ghost", onclick: () => { download(base + " - спецификация.md", spec, "text/markdown"); } }, "Спецификация (.md)"),
+      h("button", { class: "btn ghost", onclick: () => { download(base + ".json", JSON.stringify({ title: p.title, spec: p.description, html: p.html, exported: new Date().toISOString(), source: "lotsmanai.com" }, null, 2), "application/json"); } }, "Пакет (.json)"),
+      h("button", { class: "btn", onclick: () => { download(base + ".html", p.html, "text/html"); close(); } }, "Программа (.html)")]);
 }
 function editMeta(p) {
   const t = h("input", { class: "inp", value: p.title }), d = h("textarea", { class: "inp", rows: 3 }, p.description || ""), sh = h("input", { type: "checkbox", checked: !!p.shared });
-  modal("Свойства инструмента", h("div", {}, h("label", { class: "field" }, h("span", {}, "Название"), t), h("label", { class: "field" }, h("span", {}, "Описание"), d),
-    h("label", { class: "row" }, sh, "Опубликовать для всех пользователей (без конфиденциальных данных)")),
+  modal("Свойства проекта", h("div", {}, h("label", { class: "field" }, h("span", {}, "Название"), t), h("label", { class: "field" }, h("span", {}, "Описание"), d),
+    h("label", { class: "row" }, sh, "Опубликовать в библиотеке сообщества: другие смогут запускать и копировать, а Лоцман — предлагать как основу (без конфиденциальных данных)")),
     close => [h("button", { class: "btn danger", onclick: async () => { if (!confirmDel()) return; await api("/api/programs/" + p.id, { method: "DELETE" }); close(); S.tool = null; paintTool(); loadDrawer(); } }, "Удалить"),
       h("span", { style: "flex:1" }), h("button", { class: "btn ghost", onclick: close }, "Отмена"),
       h("button", { class: "btn", onclick: async () => { await api("/api/programs/" + p.id, { method: "PUT", body: { title: t.value, description: d.value, shared: sh.checked } }); close(); paintTool(); loadDrawer(); } }, "Сохранить")]);
@@ -363,19 +376,25 @@ async function uploadFiles(files) {
   }
 }
 function renderMsg(role, content, meta = {}) {
-  if (role === "user") return h("div", { class: "msg user" }, h("div", { class: "bubble" }, content.replace(/\n\n\[Открыт инструмент #\d+ «.*»\]$/, ""),
+  if (role === "user") return h("div", { class: "msg user" }, h("div", { class: "bubble" }, content.replace(/\n\n\[Открыт (?:инструмент|проект) #\d+ «.*»\]$/, ""),
     meta.files && meta.files.length ? h("div", { style: "font-size:13px;opacity:.8;margin-top:4px" }, "Файлы: " + meta.files.join(", ")) : null));
   const wrap = h("div", { class: "msg assistant" }, h("div", { class: "bubble", html: md(content) }));
   decorate(wrap, meta);
   return wrap;
 }
 function toolCard(t) {
-  return h("div", { class: "toolcard" }, h("div", { class: "tt" }, h("b", {}, t.title), h("small", {}, t.created ? "Новый инструмент в «Мои инструменты»" : "Инструмент обновлён")),
+  return h("div", { class: "toolcard" }, h("div", { class: "tt" }, h("b", {}, t.title), h("small", {}, t.forked ? "Скопирован в ваши проекты" : t.created ? "Новый проект сохранён в «Проектах»" : "Проект обновлён")),
     h("button", { class: "btn amber small", onclick: () => openTool("u", String(t.id)) }, "Открыть"));
 }
+function imageBlock(name) {
+  const url = "/api/img/" + encodeURIComponent(name);
+  return h("figure", { class: "genimg" }, h("img", { src: url, alt: "Сгенерированное изображение", loading: "lazy" }),
+    h("figcaption", {}, h("a", { href: url, download: name }, "Скачать PNG")));
+}
 function decorate(wrap, meta) {
-  wrap.querySelectorAll(".sources,.files,.meta,.toolcard,.err").forEach(n => n.remove());
+  wrap.querySelectorAll(".sources,.files,.meta,.toolcard,.err,.genimg").forEach(n => n.remove());
   const bubble = wrap.querySelector(".bubble");
+  (meta.images || []).forEach(im => bubble.append(imageBlock(im.name)));
   (meta.tools || []).forEach(t => bubble.append(toolCard(t)));
   if (meta.files && meta.files.length) bubble.append(h("div", { class: "files" }, ...meta.files.map(f =>
     h("a", { class: "btn ghost small", href: `/api/cfile/${encodeURIComponent(f.container_id)}/${encodeURIComponent(f.file_id)}` }, "Скачать " + (f.filename || "файл")))));
@@ -396,8 +415,8 @@ async function send() {
   const bubble = h("div", { class: "bubble" }), status = h("div", { class: "status" }, h("span", { class: "dot" }), h("span", {}, "Думаю…"));
   const wrap = h("div", { class: "msg assistant" }, thinkBox, bubble, status);
   $msgs.append(wrap); scrollDown();
-  let acc = "", raf = 0; const made = [];
-  const paint = () => { raf = 0; const near = $msgs.scrollHeight - $msgs.scrollTop - $msgs.clientHeight < 140; bubble.innerHTML = md(acc); made.forEach(t => bubble.append(toolCard(t))); if (near) scrollDown(); };
+  let acc = "", raf = 0; const made = [], imgs = [];
+  const paint = () => { raf = 0; const near = $msgs.scrollHeight - $msgs.scrollTop - $msgs.clientHeight < 140; bubble.innerHTML = md(acc); imgs.forEach(n => bubble.append(imageBlock(n))); made.forEach(t => bubble.append(toolCard(t))); if (near) scrollDown(); };
   const openId = S.tool && S.tool.kind === "u" && S.tool.own ? +S.tool.id : null;
   try {
     await sse("/api/chat", { conv_id: S.convId, text, model: S.model, effort: S.effort, tools: S.tools, attachments: atts, open_tool_id: openId }, ev => {
@@ -405,6 +424,7 @@ async function send() {
       else if (ev.t === "delta") { acc += ev.v; status.lastChild.textContent = "Пишу…"; if (!raf) raf = requestAnimationFrame(paint); }
       else if (ev.t === "think") { thinkBox.style.display = ""; think.textContent += ev.v; }
       else if (ev.t === "status") { status.lastChild.textContent = ev.v; }
+      else if (ev.t === "image") { imgs.push(ev.name); paint(); }
       else if (ev.t === "tool") { made.push(ev); paint(); S.drawerTab = "tools"; openTool("u", String(ev.id)); }
       else if (ev.t === "done") { status.remove(); paint(); decorate(wrap, ev); if (ev.budget) { S.me.budget = ev.budget; paintMeter(); } }
       else if (ev.t === "error") { status.remove(); paint(); bubble.append(h("div", { class: "err" }, ev.v)); }
@@ -416,18 +436,18 @@ async function send() {
 
 /* ---------- инструменты (галерея) ---------- */
 async function viewTools() {
-  const box = h("div", { class: "page" }, h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Инструменты"),
-    h("p", {}, "Встроенные расчёты, ваши инструменты и опубликованные другими логистами. Новый инструмент создаётся в чате: опишите, что он должен считать."))));
+  const box = h("div", { class: "page" }, h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Проекты"),
+    h("p", {}, "Программы под ваши задачи. Новая создаётся в чате: опишите задачу, Лоцман задаст вопросы и соберёт программу. Опубликованные проекты попадают в библиотеку сообщества — Лоцман использует их как основу, чтобы не писать с нуля."))));
   $main.replaceChildren(box);
   let d; try { d = await api("/api/programs"); } catch (e) { box.append(h("div", { class: "err" }, e.message)); return; }
   const tile = (title, desc, on, extra) => h("button", { class: "tile", onclick: on }, h("b", {}, title), h("small", {}, desc || ""), extra || null);
   const openIn = (kind, id) => () => { S.tool = { kind, id: String(id) }; S.toolMax = false; S.drawerTab = "tools"; go("#/chat"); };
-  box.append(h("div", { class: "section-title" }, "Мои инструменты"),
+  box.append(h("div", { class: "section-title" }, "Мои проекты"),
     h("div", { class: "gallery" },
-      h("button", { class: "tile new", onclick: () => { S.prefill = "Сделай инструмент: "; S.tool = null; go("#/chat"); } }, h("b", {}, "Создать инструмент в чате"), h("small", {}, "Например: планировщик окон погрузки, калькулятор демерреджа, сравнение маршрутов.")),
+      h("button", { class: "tile new", onclick: () => { S.prefill = "Нужна программа: "; S.tool = null; go("#/chat"); } }, h("b", {}, "Новый проект в чате"), h("small", {}, "Например: флотометр под план вывоза, планировщик окон погрузки, калькулятор демерреджа, сравнение схем перевалки.")),
       ...d.mine.map(p => tile(p.title, (p.description || "").slice(0, 140), openIn("u", p.id), h("small", {}, (p.shared ? "Опубликован. " : "") + "Изменён " + fmtDate(p.updated_at))))));
-  box.append(h("div", { class: "section-title" }, "Встроенные"), h("div", { class: "gallery" }, ...d.builtin.map(b => tile(b.title, b.description, openIn("b", b.slug)))));
-  if (d.shared.length) box.append(h("div", { class: "section-title" }, "От сообщества"),
+  box.append(h("div", { class: "section-title" }, "Базовые"), h("div", { class: "gallery" }, ...d.builtin.map(b => tile(b.title, b.description, openIn("b", b.slug)))));
+  if (d.shared.length) box.append(h("div", { class: "section-title" }, "Библиотека сообщества"),
     h("div", { class: "gallery" }, ...d.shared.map(p => tile(p.title, (p.description || "").slice(0, 140), openIn("u", p.id), h("small", {}, "Автор: " + p.author)))));
 }
 

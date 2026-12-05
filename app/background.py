@@ -149,6 +149,50 @@ def _ais_loop():
             time.sleep(20)
 
 
+KB_SEED_DIR = os.path.join(os.path.dirname(__file__), "kb_seed")
+
+
+def seed_kb_once():
+    """Загружает документы базы методик из репозитория, если их ещё нет (нужен ключ OpenAI)."""
+    import io
+    import secrets as _s
+    if not db.get_setting("openai_key_enc"):
+        return 0
+    from . import ai
+    have = {r["filename"] for r in db.q("SELECT filename FROM kb_files")}
+    todo = sorted(f for f in os.listdir(KB_SEED_DIR) if f.endswith(".md") and f not in have)
+    if not todo:
+        return 0
+    cl = ai.client()
+    vs = db.get_setting("vector_store_id")
+    if not vs:
+        vs = cl.vector_stores.create(name="Lotsman knowledge base").id
+        db.set_setting("vector_store_id", vs)
+    kb_dir = os.path.join(db.DATA_DIR, "kb")
+    os.makedirs(kb_dir, exist_ok=True)
+    n = 0
+    for name in todo:
+        data = open(os.path.join(KB_SEED_DIR, name), "rb").read()
+        f = cl.files.create(file=(name, io.BytesIO(data)), purpose="assistants")
+        cl.vector_stores.files.create(vector_store_id=vs, file_id=f.id)
+        path = os.path.join(kb_dir, f"{_s.token_hex(6)}_{re.sub(r'[^\w.\- ]', '_', name)}")
+        open(path, "wb").write(data)
+        db.run("INSERT INTO kb_files(filename,openai_file_id,local_path,size,created_at) VALUES(?,?,?,?,?)",
+               (name, f.id, path, len(data), time.time()))
+        n += 1
+    return n
+
+
+def _kb_loop():
+    while True:
+        try:
+            if seed_kb_once():
+                print("kb seeded", flush=True)
+        except Exception as e:
+            print("kb seed error:", e, flush=True)
+        time.sleep(120)
+
+
 def start():
     """Захватить блокировку и запустить фоновые потоки (только в одном процессе)."""
     global _lock_file
@@ -160,4 +204,5 @@ def start():
         return False
     threading.Thread(target=_news_loop, daemon=True, name="news").start()
     threading.Thread(target=_ais_loop, daemon=True, name="ais").start()
+    threading.Thread(target=_kb_loop, daemon=True, name="kb").start()
     return True

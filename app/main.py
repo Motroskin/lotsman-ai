@@ -295,7 +295,7 @@ def chat(body: ChatIn, u=Depends(current_user)):
         try:
             for ev in ai.chat_stream(u, conv, body.text, body.model, body.effort, body.tools or {}, atts, open_tool):
                 if ev["t"] == "final":
-                    meta = {k: ev[k] for k in ("sources", "files", "cost", "model", "tools")}
+                    meta = {k: ev[k] for k in ("sources", "files", "cost", "model", "tools", "images")}
                     db.run("INSERT INTO messages(conv_id,role,content,meta,created_at) VALUES(?,?,?,?,?)",
                            (conv["id"], "assistant", ev["text"], json.dumps(meta, ensure_ascii=False), db.now()))
                     db.run("UPDATE conversations SET last_response_id=?, model=?, updated_at=? WHERE id=?",
@@ -341,17 +341,22 @@ def container_file(container_id: str, file_id: str, u=Depends(current_user)):
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(Path(name).name)}"})
 
 
+@app.get("/api/img/{name}")
+def image(name: str, u=Depends(current_user)):
+    if not re.fullmatch(r"u(\d+)_[0-9a-f]{16}\.png", name):
+        raise HTTPException(404)
+    if int(name[1:name.index("_")]) != u["id"] and u["role"] != "admin":
+        raise HTTPException(404)
+    path = Path(db.DATA_DIR) / "images" / name
+    if not path.exists():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
 # ---------- программы (мастерская) ----------
 
 BUILTINS = [
-    {"slug": "voyage", "title": "Калькулятор рейса и судосуток",
-     "description": "Время рейса, оборот судна, судосутки, стоимость рейса и TCE."},
-    {"slug": "fleet", "title": "Потребность во флоте",
-     "description": "Сколько судов нужно под объём вывоза при заданном обороте и вместимости."},
-    {"slug": "scenarios", "title": "Сценарный анализ — «золотое сечение»",
-     "description": "Загрузите Excel со сценариями: поле точек, плотность по весам и логнормальная кривая."},
-    {"slug": "ice", "title": "Симулятор ледовой проводки",
-     "description": "Караваны за ледоколом: ледовые условия, классы судов, очереди и задержки."},
+    {"slug": k, "title": v[0], "description": v[1]} for k, v in ai.BUILTIN_META.items()
 ]
 
 
@@ -359,7 +364,7 @@ BUILTINS = [
 def programs(u=Depends(current_user)):
     mine = db.q("SELECT id,title,description,shared,updated_at FROM programs WHERE user_id=? ORDER BY updated_at DESC",
                 (u["id"],))
-    shared = db.q("SELECT p.id,p.title,p.description,p.updated_at,us.name author FROM programs p JOIN users us "
+    shared = db.q("SELECT p.id,p.title,p.description,p.updated_at,us.email author FROM programs p JOIN users us "
                   "ON us.id=p.user_id WHERE p.shared=1 AND p.user_id<>? ORDER BY p.updated_at DESC LIMIT 200",
                   (u["id"],))
     return {"builtin": BUILTINS, "mine": mine, "shared": shared}
@@ -375,7 +380,9 @@ def readable_program(pid, u):
 @app.get("/api/programs/{pid}")
 def program(pid: int, u=Depends(current_user)):
     p = readable_program(pid, u)
-    return {k: p[k] for k in ("id", "title", "description", "html", "shared")} | {"own": p["user_id"] == u["id"]}
+    author = db.one("SELECT email FROM users WHERE id=?", (p["user_id"],))
+    return {k: p[k] for k in ("id", "title", "description", "html", "shared", "updated_at")} | {
+        "own": p["user_id"] == u["id"], "author": author["email"] if author else ""}
 
 
 class ProgGen(BaseModel):
