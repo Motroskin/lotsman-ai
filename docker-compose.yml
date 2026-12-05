@@ -7,6 +7,22 @@ services:
       - /opt/lotsman-data/app:/data
     expose:
       - "8000"
+  runner:
+    build: ./runner
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=600m
+    mem_limit: 1800m
+    cpus: 1.5
+    pids_limit: 128
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, FOWNER, DAC_OVERRIDE, KILL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /opt/lotsman-data/app/jobs:/jobs
   caddy:
     image: caddy:2
     restart: unless-stopped

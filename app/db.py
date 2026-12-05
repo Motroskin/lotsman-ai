@@ -129,6 +129,11 @@ def conn() -> sqlite3.Connection:
 
 def init():
     conn().executescript(SCHEMA)
+    for sql in ("ALTER TABLE uploads ADD COLUMN local_path TEXT",):
+        try:
+            conn().execute(sql)
+        except sqlite3.OperationalError:
+            pass
 
 
 def q(sql, args=()):

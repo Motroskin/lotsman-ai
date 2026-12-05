@@ -241,17 +241,39 @@ async def upload(file: UploadFile = File(...), u=Depends(current_user)):
     data = await file.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD:
         raise HTTPException(400, "Файл больше 25 МБ")
-    try:
-        f = ai.client().files.create(file=(name, io.BytesIO(data), file.content_type or "application/octet-stream"),
-                                     purpose="user_data")
-    except Exception as e:
-        raise HTTPException(502, ai.friendly_error(e))
     mime = file.content_type or ""
     if ext == ".pdf":
         mime = "application/pdf"
-    uid = db.run("INSERT INTO uploads(user_id,openai_file_id,filename,mime,size,created_at) VALUES(?,?,?,?,?,?)",
-                 (u["id"], f.id, name, mime, len(data), db.now()))
+    up_dir = Path(db.DATA_DIR) / "uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    local = up_dir / f"u{u['id']}_{secrets.token_hex(6)}{ext}"
+    local.write_bytes(data)
+    fid = ""
+    if mime.startswith("image/") or ext == ".pdf":  # картинки и PDF смотрит модель; таблицы считает сервер
+        try:
+            fid = ai.client().files.create(file=(name, io.BytesIO(data), mime or "application/octet-stream"),
+                                           purpose="user_data").id
+        except Exception as e:
+            local.unlink(missing_ok=True)
+            raise HTTPException(502, ai.friendly_error(e))
+    uid = db.run("INSERT INTO uploads(user_id,openai_file_id,filename,mime,size,created_at,local_path) VALUES(?,?,?,?,?,?,?)",
+                 (u["id"], fid, name, mime, len(data), db.now(), str(local)))
     return {"id": uid, "filename": name, "mime": mime}
+
+
+@app.get("/api/file/{name}")
+def local_file(name: str, u=Depends(current_user)):
+    m = re.fullmatch(r"u(\d+)_[0-9a-f]{12}_[\w.\- ()]+", name)
+    if not m or (int(m.group(1)) != u["id"] and u["role"] != "admin"):
+        raise HTTPException(404)
+    path = Path(db.DATA_DIR) / "files" / name
+    if not path.exists():
+        raise HTTPException(404)
+    from urllib.parse import quote
+    pretty = name.split("_", 2)[2]
+    inline = path.suffix.lower() in (".png", ".jpg", ".jpeg", ".svg")
+    return FileResponse(path, headers={"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(pretty)}",
+                                       "Cache-Control": "private, max-age=86400"})
 
 
 class ChatIn(BaseModel):
@@ -295,7 +317,7 @@ def chat(body: ChatIn, u=Depends(current_user)):
         try:
             for ev in ai.chat_stream(u, conv, body.text, body.model, body.effort, body.tools or {}, atts, open_tool):
                 if ev["t"] == "final":
-                    meta = {k: ev[k] for k in ("sources", "files", "cost", "model", "tools", "images")}
+                    meta = {k: ev[k] for k in ("sources", "files", "cost", "model", "tools", "images", "lfiles")}
                     db.run("INSERT INTO messages(conv_id,role,content,meta,created_at) VALUES(?,?,?,?,?)",
                            (conv["id"], "assistant", ev["text"], json.dumps(meta, ensure_ascii=False), db.now()))
                     db.run("UPDATE conversations SET last_response_id=?, model=?, updated_at=? WHERE id=?",

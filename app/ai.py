@@ -29,7 +29,7 @@ SYSTEM_PROMPT = """Ты — «Лоцман», чат-программист и �
 3. Всегда различай гружёный и балластный (порожний) переход: разные скорость, расход топлива, осадка, испарение груза (для СПГ — BOG в грузу, heel в балласте), ограничения по каналам и портам.
 4. Правовая сторона международных перевозок — только по свежим источникам. По санкциям (США — OFAC, ЕС — регламенты и пакеты, Великобритания — OFSI, потолки цен и т.п.), разрешениям, запретам на перевалку, страхованию и флагу: сначала поищи в интернете, приведи источники с датами, отдели действующие меры от обсуждаемых и укажи, что нужно проверить с юристом. Отмечай и ограничения, и новые возможности (исключения, генеральные лицензии, переходные периоды, смягчения).
 5. Думай как производственник: узкие места цепочки, совместимость судов и терминалов, погода и лёд, очереди, цена потерянной партии, контрактные ограничения.
-6. Отвечай на языке пользователя (по умолчанию — русский). Сначала суть, потом обоснование. Расчёт: формула → подстановка → результат с единицами.
+6. Отвечай на языке пользователя (по умолчанию — русский). Сначала суть, потом обоснование. Расчёт: формула → подстановка → результат с единицами. Числа считай кодом (run_python), а не в уме.
 
 ПЕРЕВАЛКИ — что учитывать
 Виды: ship-to-ship на рейде; STS у причала или в защищённой акватории; через плавучее хранилище (FSU) — последовательно или одновременно; через береговые резервуары; перевалка с ледового плеча на открытое. Для каждой схемы проверяй: пропускную способность (операций в месяц с учётом погодных окон), время операции в судосутках для обоих судов, остаток (heel) и испарение, совместимость пары судов (манифолды, кранцы, швартовка, ESD), разрешения порта и государства, санкционный статус места перевалки и участников.
@@ -42,9 +42,9 @@ SYSTEM_PROMPT = """Ты — «Лоцман», чат-программист и �
 - После создания или доработки коротко скажи, что умеет программа и как с ней работать. Код в чат не выводи.
 
 ГРАФИКИ, ИЗОБРАЖЕНИЯ, ЗАПИСКИ
-- Графики строй в Python (matplotlib) и отдавай файлом PNG; подписи осей с единицами.
+- Все вычисления, таблицы, графики, Excel и Word делай функцией run_python на сервере платформы (это бесплатно и быстро): пиши компактный код, печатай итоги, сохраняй файлы в текущую папку. Графики — matplotlib, PNG, подписи осей с единицами. Расстояния между портами — функцией sea_distance.
 - Иллюстрации и схемы-картинки — инструментом генерации изображений, когда пользователь просит картинку.
-- Записку для руководства собирай в Python как .docx (python-docx): блок «Суть» в начале, варианты в таблице, расчёт в судосутках, графики, источники с датами, риски и условия применимости. Коротко: простота за сложностью.
+- Записку для руководства собирай через run_python как .docx (python-docx), графики вставляй в документ: блок «Суть» в начале, варианты в таблице, расчёт в судосутках, графики, источники с датами, риски и условия применимости. Коротко: простота за сложностью.
 
 ПРОЧЕЕ
 - Ищи в базе методик (file search) и в опыте сообщества (search_community), когда вопрос о подходах.
@@ -171,6 +171,39 @@ def friendly_error(e: Exception) -> str:
 
 # ---------- Функции, которые модель может вызывать ----------
 
+LOCAL_TOOLS = [{
+    "type": "function",
+    "name": "run_python",
+    "description": ("Выполнить Python на сервере платформы (без интернета, до 90 с). Доступны numpy, pandas, scipy, matplotlib, "
+                    "openpyxl, xlsxwriter, python-docx. Файлы пользователя лежат в папке inputs/. Всё, что сохранишь в текущую "
+                    "папку (PNG-графики, XLSX, DOCX, CSV), станет файлом для скачивания; PNG покажется в чате. "
+                    "Итоги расчёта печатай через print."),
+    "parameters": {
+        "type": "object",
+        "properties": {"code": {"type": "string", "description": "Полный код на Python"}},
+        "required": ["code"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}, {
+    "type": "function",
+    "name": "sea_distance",
+    "description": ("Морское расстояние и время в пути между двумя точками по сетке морских путей (оценка, не навигация). "
+                    "Точка — название терминала СПГ из базы платформы или координаты 'широта, долгота'."),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "origin": {"type": "string"},
+            "destination": {"type": "string"},
+            "speed_kn": {"type": "number", "description": "Скорость, узлов"},
+            "avoid": {"type": "array", "items": {"type": "string", "enum": ["suez", "panama", "babalmandab", "malacca", "ormuz", "south_africa", "gibraltar", "bosporus"]}},
+        },
+        "required": ["origin", "destination", "speed_kn", "avoid"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}]
+
 FUNCTION_TOOLS = [{
     "type": "function",
     "name": "search_tools",
@@ -295,6 +328,87 @@ def fork_tool(user, ref):
     return pid, title
 
 
+import os as _os
+import secrets as _secrets
+import shutil as _shutil
+from pathlib import Path as _Path
+
+FILES_DIR = _os.path.join(db.DATA_DIR, "files")
+JOBS_DIR = _os.path.join(db.DATA_DIR, "jobs")
+
+
+def _safe(n):
+    n = re.sub(r"[^\w.\- ()]+", "_", _Path(n).name)[:100]
+    return n or "file"
+
+
+def run_python(user, code, attachments, timeout=110):
+    """Генератор: ставит задание вычислителю, ждёт результат, сохраняет файлы. Последнее событие — {"t":"result"}."""
+    os_ = _os
+    job = _secrets.token_hex(10)
+    d = os_.path.join(JOBS_DIR, job)
+    os_.makedirs(os_.path.join(d, "inputs"), exist_ok=True)
+    for a in attachments or []:
+        lp = a.get("local_path")
+        if lp and os_.path.exists(lp):
+            _shutil.copy(lp, os_.path.join(d, "inputs", _safe(a["filename"])))
+    with open(os_.path.join(d, "code.py"), "w", encoding="utf-8") as f:
+        f.write(code)
+    with open(os_.path.join(d, "job.json"), "w") as f:
+        json.dump({"user": user["id"], "at": time.time()}, f)
+    t0 = time.time()
+    res = None
+    while time.time() - t0 < timeout:
+        rp = os_.path.join(d, "result.json")
+        if os_.path.exists(rp):
+            with open(rp, encoding="utf-8") as f:
+                res = json.load(f)
+            break
+        if int(time.time() - t0) in (10, 30, 60):
+            yield {"t": "status", "v": f"Считаю на сервере… {int(time.time() - t0)} с"}
+        time.sleep(0.4)
+    if res is None:
+        _shutil.rmtree(d, ignore_errors=True)
+        yield {"t": "result", "res": {"ok": False, "stderr": "Вычислитель не ответил вовремя", "stdout": "", "files": []}, "files": []}
+        return
+    saved = []
+    os_.makedirs(FILES_DIR, exist_ok=True)
+    for n in res.get("files", []):
+        src = os_.path.join(d, "out", n)
+        if not os_.path.exists(src):
+            continue
+        name = f"u{user['id']}_{_secrets.token_hex(6)}_{_safe(n)}"
+        _shutil.move(src, os_.path.join(FILES_DIR, name))
+        saved.append({"name": name, "filename": n})
+    _shutil.rmtree(d, ignore_errors=True)
+    yield {"t": "result", "res": res, "files": saved}
+
+
+def sea_distance(args):
+    import searoute as sr
+    terms = json.load(open(_os.path.join(_os.path.dirname(__file__), "static", "geo", "terminals.json"), encoding="utf-8"))
+
+    def resolve(s):
+        m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)\s*$", s or "")
+        if m:
+            return [float(m.group(2)), float(m.group(1))], s
+        sl = (s or "").lower()
+        for t in terms:
+            if sl and (sl in t["name"].lower() or t["name"].lower() in sl):
+                return [t["lon"], t["lat"]], t["name"]
+        return None, s
+    o, on = resolve(args.get("origin"))
+    dpt, dn = resolve(args.get("destination"))
+    if not o or not dpt:
+        return {"error": "Точка не найдена в базе терминалов — передай координаты 'широта, долгота'"}
+    avoid = [a for a in args.get("avoid") or [] if a in {"suez", "panama", "babalmandab", "malacca", "ormuz", "south_africa", "gibraltar", "bosporus"}]
+    r = sr.searoute(o, dpt, units="naut", restrictions=["northwest"] + avoid)
+    nm = float(r["properties"]["length"])
+    v = float(args.get("speed_kn") or 15)
+    return {"from": on, "to": dn, "nautical_miles": round(nm, 1), "speed_kn": v, "sea_days_one_way": round(nm / (v * 24), 2),
+            "note": "Оценка по сетке морских путей Eurostat/searoute; без погодного запаса, стоянок и ожиданий"}
+
+
 def save_image(user, b64):
     import base64
     import os
@@ -387,23 +501,20 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
         elif mime == "application/pdf":
             content.append({"type": "input_file", "file_id": a["openai_file_id"]})
         else:
-            ci_files.append(a["openai_file_id"])
-            content.append({"type": "input_text", "text": f"[Файл «{a['filename']}» загружен в среду Python]"})
+            ci_files.append(a)
+            content.append({"type": "input_text", "text": f"[Файл «{a['filename']}» доступен в run_python как inputs/{_safe(a['filename'])}]"})
 
     input_items = []
     if not conv.get("last_response_id"):
         input_items.append({"role": "developer", "content": SYSTEM_PROMPT})
     input_items.append({"role": "user", "content": content})
 
-    tool_list = list(FUNCTION_TOOLS)
+    tool_list = list(FUNCTION_TOOLS) + LOCAL_TOOLS
     if tools.get("web", True):
         tool_list.append({"type": "web_search"})
     vs = db.get_setting("vector_store_id")
     if tools.get("kb", True) and vs:
         tool_list.append({"type": "file_search", "vector_store_ids": [vs], "max_num_results": 8})
-    if tools.get("code", True) or ci_files:
-        tool_list.append({"type": "code_interpreter",
-                          "container": {"type": "auto", "file_ids": ci_files}})
 
     if tools.get("img", True):
         tool_list.append({"type": "image_generation", "size": "auto", "quality": "medium"})
@@ -411,7 +522,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
     prev = conv.get("last_response_id")
     full_text = ""
     images = []
-    sources, files, made_tools = [], [], []
+    sources, files, made_tools, lfiles = [], [], [], []
     total_cost = 0.0
 
     for _round in range(MAX_TOOL_ROUNDS):
@@ -477,7 +588,27 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
             except Exception:
                 args = {}
             name = c.get("name")
-            if name == "fork_tool":
+            if name == "run_python":
+                yield {"t": "status", "v": "Считаю на сервере…"}
+                output = json.dumps({"error": "нет результата"})
+                for ev in run_python(user, args.get("code", ""), attachments):
+                    if ev["t"] == "result":
+                        r = ev["res"]
+                        for fobj in ev["files"]:
+                            lfiles.append(fobj)
+                            yield {"t": "lfile", **fobj}
+                        output = json.dumps({"ok": r.get("ok"), "stdout": r.get("stdout", "")[-6000:],
+                                             "stderr": r.get("stderr", "")[-3000:],
+                                             "files": [f["filename"] for f in ev["files"]]}, ensure_ascii=False)
+                    else:
+                        yield ev
+            elif name == "sea_distance":
+                yield {"t": "status", "v": "Считаю морское расстояние…"}
+                try:
+                    output = json.dumps(sea_distance(args), ensure_ascii=False)
+                except Exception as e:
+                    output = json.dumps({"error": f"Маршрут не построен: {e}"}, ensure_ascii=False)
+            elif name == "fork_tool":
                 pid, title = fork_tool(user, args.get("ref", ""))
                 if pid:
                     made_tools.append({"id": pid, "title": title, "created": True, "forked": True})
@@ -504,7 +635,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
     sources = [s for s in sources if not (s["url"] in seen or seen.add(s["url"]))]
     seenf = set()
     files = [f for f in files if not (f["file_id"] in seenf or seenf.add(f["file_id"]))]
-    yield {"t": "final", "text": full_text, "response_id": prev, "sources": sources, "files": files, "tools": made_tools, "images": images,
+    yield {"t": "final", "text": full_text, "response_id": prev, "sources": sources, "files": files, "tools": made_tools, "images": images, "lfiles": lfiles,
            "cost": round(total_cost, 5), "model": model_key}
 
 
