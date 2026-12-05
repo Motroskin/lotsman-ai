@@ -155,8 +155,43 @@ def conn() -> sqlite3.Connection:
     return c
 
 
+CABINET_TABLES = ("programs", "posts", "news", "conversations", "uploads", "boards", "kb_files", "regs")
+
+
+def _cols(table):
+    return {r["name"] for r in conn().execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _backup_before_migration():
+    """Копия базы перед первой миграцией кабинетов (один раз)."""
+    if "cabinets" in _cols("users") or not os.path.exists(DB_PATH):
+        return None
+    if not conn().execute("SELECT 1 FROM users LIMIT 1").fetchone():
+        return None
+    import shutil
+    dst = DB_PATH + f".before-cabinets-{int(time.time())}.bak"
+    conn().execute("PRAGMA wal_checkpoint(FULL)")
+    shutil.copy2(DB_PATH, dst)
+    return dst
+
+
 def init():
     conn().executescript(SCHEMA)
+    _backup_before_migration()
+    # Кабинеты: всё, что было до них, относится к «Морю»
+    for t in CABINET_TABLES:
+        if "domain" not in _cols(t):
+            conn().execute(f"ALTER TABLE {t} ADD COLUMN domain TEXT NOT NULL DEFAULT 'sea'")
+    for sql in ("ALTER TABLE users ADD COLUMN cabinets TEXT NOT NULL DEFAULT 'sea'",
+                "ALTER TABLE users ADD COLUMN primary_cab TEXT NOT NULL DEFAULT 'sea'",
+                "ALTER TABLE users ADD COLUMN last_cab TEXT",
+                "ALTER TABLE users ADD COLUMN gate_enabled INTEGER NOT NULL DEFAULT 0"):
+        try:
+            conn().execute(sql)
+        except sqlite3.OperationalError:
+            pass
+    for t in ("programs", "posts", "news", "conversations", "boards"):
+        conn().execute(f"CREATE INDEX IF NOT EXISTS {t}_domain ON {t}(domain)")
     for sql in ("ALTER TABLE uploads ADD COLUMN local_path TEXT",
                 "ALTER TABLE ais ADD COLUMN draught REAL", "ALTER TABLE ais ADD COLUMN eta TEXT",
                 "ALTER TABLE ais ADD COLUMN imo INTEGER", "ALTER TABLE ais ADD COLUMN src TEXT",

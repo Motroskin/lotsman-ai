@@ -1,0 +1,403 @@
+{
+ "checked": "05.12.2026",
+ "coords_note": "Координаты — центр портового района, приблизительно (±2–5 км).",
+ "nodes": [
+  {
+   "id": "ust-luga",
+   "name": "Усть-Луга: терминалы порта, станция Лужская",
+   "port": "Усть-Луга",
+   "country": "Россия",
+   "cargo": [
+    "уголь",
+    "удобрения",
+    "контейнеры",
+    "нефтепродукты",
+    "генгрузы"
+   ],
+   "lat": 59.68,
+   "lon": 28.4,
+   "note": "Станции Лужская и Лужская-Генеральная; терминал Lugaport рассчитан на приём до 1100 вагонов в сутки.",
+   "source_name": "PortNews: ж/д сообщение с терминалом Lugaport",
+   "source_url": "https://en.portnews.ru/news/340703",
+   "region": "ru"
+  },
+  {
+   "id": "spb-pct",
+   "name": "Санкт-Петербург: Первый контейнерный терминал",
+   "port": "Большой порт Санкт-Петербург",
+   "country": "Россия",
+   "cargo": [
+    "контейнеры"
+   ],
+   "lat": 59.89,
+   "lon": 30.22,
+   "note": "Собственный ж/д фронт 3179 м (после модернизации 2024 г.).",
+   "source_name": "PortNews: ж/д фронт ПКТ вырос на 20 %",
+   "source_url": "https://en.portnews.ru/news/366414",
+   "region": "ru"
+  },
+  {
+   "id": "baltiysk",
+   "name": "Балтийск: ж/д паромная линия Усть-Луга — Балтийск",
+   "port": "Балтийск",
+   "country": "Россия",
+   "cargo": [
+    "вагоны на пароме",
+    "генгрузы"
+   ],
+   "lat": 54.65,
+   "lon": 19.9,
+   "note": "Железнодорожные паромы связывают Калининградскую область с основной территорией России.",
+   "source_name": "Интерфакс: паромная линия Усть-Луга — Балтийск",
+   "source_url": "https://www.interfax.ru/russia/855478",
+   "region": "ru"
+  },
+  {
+   "id": "murmansk",
+   "name": "Мурманск: Мурманский морской торговый порт",
+   "port": "Мурманск",
+   "country": "Россия",
+   "cargo": [
+    "уголь",
+    "апатит",
+    "генгрузы"
+   ],
+   "lat": 68.98,
+   "lon": 33.06,
+   "note": "Собственные ж/д пути порта, выгрузка полувагонов.",
+   "source_name": "PortNews: ремонт ж/д инфраструктуры ММТП",
+   "source_url": "https://en.portnews.ru/news/364826",
+   "region": "ru"
+  },
+  {
+   "id": "novorossiysk",
+   "name": "Новороссийск: НМТП, станция Новороссийск",
+   "port": "Новороссийск",
+   "country": "Россия",
+   "cargo": [
+    "зерно",
+    "металлы",
+    "контейнеры",
+    "нефть"
+   ],
+   "lat": 44.72,
+   "lon": 37.79,
+   "note": "Рекорд обработки — 774 вагона в сутки (годовой отчёт НМТП за 2016 г.).",
+   "source_name": "Годовой отчёт ПАО «НМТП» 2016",
+   "source_url": "https://en.portnews.ru/upload/basefiles/1552_ncsp_ar_2016_rus_28_04.pdf",
+   "region": "ru"
+  },
+  {
+   "id": "taman",
+   "name": "Тамань: терминалы ОТЭКО",
+   "port": "Тамань",
+   "country": "Россия",
+   "cargo": [
+    "уголь",
+    "железная руда",
+    "удобрения"
+   ],
+   "lat": 45.13,
+   "lon": 36.72,
+   "note": "Развитая собственная ж/д инфраструктура терминала.",
+   "source_name": "Argus: ОТЭКО о Южном транспортном коридоре",
+   "source_url": "https://www.argusmedia.com/ru/news-and-insights/latest-market-news/2791089-logistika-suhih-gruzov---oteko-my-razvivaem-yuzhnyy-transportnyy-koridor",
+   "region": "ru"
+  },
+  {
+   "id": "tuapse",
+   "name": "Туапсе: Туапсинский морской торговый порт, станция Туапсе-Сортировочная",
+   "port": "Туапсе",
+   "country": "Россия",
+   "cargo": [
+    "уголь",
+    "зерно",
+    "нефтепродукты"
+   ],
+   "lat": 44.1,
+   "lon": 39.08,
+   "note": "Рекорд — 539 вагонов за технологическую смену (2019).",
+   "source_name": "PortNews: рекорд обработки вагонов в ТМТП",
+   "source_url": "https://en.portnews.ru/news/286385",
+   "region": "ru"
+  },
+  {
+   "id": "olya",
+   "name": "Оля: морской порт, станция Порт Оля",
+   "port": "Оля",
+   "country": "Россия",
+   "cargo": [
+    "генгрузы",
+    "зерно",
+    "контейнеры"
+   ],
+   "lat": 46.17,
+   "lon": 47.25,
+   "note": "Порт коридора «Север — Юг» с выходом на железную дорогу.",
+   "source_name": "Минтранс России: пункт пропуска Оля",
+   "source_url": "https://www.mintrans.gov.ru/press-center/news/9545",
+   "region": "ru"
+  },
+  {
+   "id": "makhachkala",
+   "name": "Махачкала: Махачкалинский морской торговый порт",
+   "port": "Махачкала",
+   "country": "Россия",
+   "cargo": [
+    "нефтепродукты",
+    "зерно",
+    "генгрузы"
+   ],
+   "lat": 42.98,
+   "lon": 47.51,
+   "note": "В составе порта — железнодорожный терминал; узел коридора «Север — Юг».",
+   "source_name": "Альта: перевалка ММТП в январе–мае 2026",
+   "source_url": "https://www.alta.ru/logistics_news/128638/",
+   "region": "ru"
+  },
+  {
+   "id": "vostochny",
+   "name": "Восточный: «Восточный Порт», станция Находка-Восточная",
+   "port": "Восточный (Находка)",
+   "country": "Россия",
+   "cargo": [
+    "уголь"
+   ],
+   "lat": 42.75,
+   "lon": 133.07,
+   "note": "Вагоноопрокидыватели позволяют выгружать более 1400 вагонов в сутки.",
+   "source_name": "Минтранс России: новый вагоноопрокидыватель «Восточного Порта»",
+   "source_url": "https://www.mintrans.gov.ru/press-center/news/8816",
+   "region": "ru"
+  },
+  {
+   "id": "vladivostok",
+   "name": "Владивосток: Владивостокский морской торговый порт",
+   "port": "Владивосток",
+   "country": "Россия",
+   "cargo": [
+    "контейнеры",
+    "генгрузы",
+    "зерно"
+   ],
+   "lat": 43.11,
+   "lon": 131.89,
+   "note": "За январь–сентябрь 2026 г. из порта отправилось 1596 контейнерных поездов.",
+   "source_name": "Альта: контейнерооборот ВМТП за 9 месяцев 2026",
+   "source_url": "https://www.alta.ru/logistics_news/131708/",
+   "region": "ru"
+  },
+  {
+   "id": "vanino",
+   "name": "Ванино: терминал «Дальтрансуголь»",
+   "port": "Ванино",
+   "country": "Россия",
+   "cargo": [
+    "уголь"
+   ],
+   "lat": 49.1,
+   "lon": 140.3,
+   "note": "Новая ж/д ветка соединяет терминал с БАМ. В порту также паромная переправа вагонов на Холмск (Сахалин).",
+   "source_name": "ФедПресс: ж/д ветка до «Дальтрансугля»",
+   "source_url": "https://fedpress.ru/news/77/economy/3383933",
+   "region": "ru"
+  },
+  {
+   "id": "rotterdam",
+   "name": "Роттердам: Маасвлакте, ж/д терминалы, линия Betuweroute",
+   "port": "Роттердам",
+   "country": "Нидерланды",
+   "cargo": [
+    "контейнеры",
+    "навалочные"
+   ],
+   "lat": 51.96,
+   "lon": 4.03,
+   "note": "У большинства глубоководных терминалов Маасвлакте свои ж/д фронты; выделенная грузовая линия в Германию.",
+   "source_name": "Port of Rotterdam: Rail transport",
+   "source_url": "https://portofrotterdam.com/en/node/1160",
+   "region": "world"
+  },
+  {
+   "id": "hamburg",
+   "name": "Гамбург: портовая железная дорога",
+   "port": "Гамбург",
+   "country": "Германия",
+   "cargo": [
+    "контейнеры",
+    "навалочные"
+   ],
+   "lat": 53.53,
+   "lon": 9.93,
+   "note": "Около 200 грузовых поездов и более 5500 вагонов в сутки; около 300 км путей.",
+   "source_name": "Hafen Hamburg: Europe's largest rail port",
+   "source_url": "https://www.hafen-hamburg.de/en/hinterland/rail/",
+   "region": "world"
+  },
+  {
+   "id": "antwerp",
+   "name": "Антверпен-Брюгге: портовые ж/д терминалы",
+   "port": "Антверпен",
+   "country": "Бельгия",
+   "cargo": [
+    "контейнеры",
+    "химия",
+    "генгрузы"
+   ],
+   "lat": 51.28,
+   "lon": 4.3,
+   "note": "Цель порта — довести долю железной дороги до 15 % к 2030 году.",
+   "source_name": "Port of Antwerp-Bruges: Rail transport",
+   "source_url": "https://www.portofantwerpbruges.com/en/business/transport/rail-transport",
+   "region": "world"
+  },
+  {
+   "id": "gdansk",
+   "name": "Гданьск: Baltic Hub (бывший DCT)",
+   "port": "Гданьск",
+   "country": "Польша",
+   "cargo": [
+    "контейнеры"
+   ],
+   "lat": 54.39,
+   "lon": 18.7,
+   "note": "Доля железной дороги на терминале — около трети.",
+   "source_name": "Railway Gazette: Baltic Hub",
+   "source_url": "https://www.railwaygazette.com/freight/polish-intermodal-hub-looks-to-grow-rail-traffic-as-shippers-bypass-german-network/68628.article",
+   "region": "world"
+  },
+  {
+   "id": "koper",
+   "name": "Копер: Luka Koper",
+   "port": "Копер",
+   "country": "Словения",
+   "cargo": [
+    "контейнеры",
+    "автомобили",
+    "навалочные"
+   ],
+   "lat": 45.56,
+   "lon": 13.74,
+   "note": "22–24 контейнерных блок-поезда в сутки; доля ж/д на контейнерном терминале — 41 % (2024).",
+   "source_name": "Luka Koper: презентация порта, 2025",
+   "source_url": "https://www.luka-kp.si/wp-content/uploads/2025/06/1-PORT-OF-KOPER-11.6.25.pdf",
+   "region": "world"
+  },
+  {
+   "id": "constanta",
+   "name": "Констанца: портовая ж/д сеть CFR",
+   "port": "Констанца",
+   "country": "Румыния",
+   "cargo": [
+    "зерно",
+    "контейнеры",
+    "навалочные"
+   ],
+   "lat": 44.16,
+   "lon": 28.65,
+   "note": "Модернизация ж/д инфраструктуры порта (этап II) с софинансированием ЕС.",
+   "source_name": "CFR SA: грант на модернизацию ж/д в порту Констанца",
+   "source_url": "https://cfr.ro/wp-content/uploads/2023/10/CP-Grant-Agreement-Port-CT_en.pdf",
+   "region": "world"
+  },
+  {
+   "id": "poti",
+   "name": "Поти: APM Terminals Poti",
+   "port": "Поти",
+   "country": "Грузия",
+   "cargo": [
+    "контейнеры",
+    "генгрузы"
+   ],
+   "lat": 42.15,
+   "lon": 41.66,
+   "note": "Причальная ж/д, связь с сетью Грузинской железной дороги; узел Среднего коридора.",
+   "source_name": "APM Terminals Poti: ocean-rail connect",
+   "source_url": "https://www.apmterminals.com/en/poti/our-port/news/2023/230920-new-central-asia-ocean-rail-connect-via-apm-terminals-poti",
+   "region": "world"
+  },
+  {
+   "id": "alat",
+   "name": "Алят: Бакинский международный морской торговый порт",
+   "port": "Алят (Баку)",
+   "country": "Азербайджан",
+   "cargo": [
+    "вагоны на пароме",
+    "контейнеры",
+    "генгрузы"
+   ],
+   "lat": 39.96,
+   "lon": 49.41,
+   "note": "Принимает ж/д паромы до 52 вагонов; выход на линию Баку — Тбилиси — Карс.",
+   "source_name": "U.S. Trade.gov: Azerbaijan transportation and logistics",
+   "source_url": "https://www.trade.gov/index.php/country-commercial-guides/azerbaijan-transportation-and-logistics",
+   "region": "world"
+  },
+  {
+   "id": "kuryk",
+   "name": "Курык: паромный комплекс КТЖ",
+   "port": "Курык",
+   "country": "Казахстан",
+   "cargo": [
+    "вагоны на пароме",
+    "зерно",
+    "удобрения",
+    "нефтепродукты"
+   ],
+   "lat": 43.17,
+   "lon": 51.65,
+   "note": "Вместимость ж/д паромов увеличена с 40 до 48 вагонов.",
+   "source_name": "Қазақстан темір жолы: модернизация порта Курык",
+   "source_url": "https://railways.kz/en/news2026/modernization-kuryk-port-capacity-has-increased/",
+   "region": "world"
+  },
+  {
+   "id": "shahid-rajaee",
+   "name": "Бендер-Аббас: порт Шахид Раджаи",
+   "port": "Шахид Раджаи (Бендер-Аббас)",
+   "country": "Иран",
+   "cargo": [
+    "контейнеры",
+    "генгрузы"
+   ],
+   "lat": 27.14,
+   "lon": 56.21,
+   "note": "Около 60 км ж/д путей в порту; конечная точка коридора «Север — Юг».",
+   "source_name": "Trend: новая ж/д линия в порту Шахид Раджаи",
+   "source_url": "https://en.trend.az/business/transport/3363804.html",
+   "region": "world"
+  },
+  {
+   "id": "lianyungang",
+   "name": "Ляньюньган: китайско-казахстанская логистическая база",
+   "port": "Ляньюньган",
+   "country": "Китай",
+   "cargo": [
+    "контейнеры",
+    "зерно",
+    "металлы"
+   ],
+   "lat": 34.74,
+   "lon": 119.45,
+   "note": "Морско-железнодорожный узел; в июле 2026 г. база отправила 8000-й международный поезд.",
+   "source_name": "ECNS: 8000-й поезд базы в Ляньюньгане",
+   "source_url": "https://www.ecns.cn/cns-wire/2026-07-07/detail-ihfhemcv3611088.shtml",
+   "region": "world"
+  },
+  {
+   "id": "la-lb",
+   "name": "Лос-Анджелес / Лонг-Бич: причальная ж/д и Alameda Corridor",
+   "port": "Лос-Анджелес",
+   "country": "США",
+   "cargo": [
+    "контейнеры"
+   ],
+   "lat": 33.74,
+   "lon": -118.26,
+   "note": "Около 26 % грузов порта Лос-Анджелес идут через причальную железную дорогу.",
+   "source_name": "Port of Los Angeles: Rail",
+   "source_url": "https://portoflosangeles.org/business/supply-chain/rail",
+   "region": "world"
+  }
+ ]
+}

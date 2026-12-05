@@ -1,0 +1,69 @@
+"""Кабинеты «Море» и «Ж/д»: строгая изоляция данных на уровне API.
+
+Каждый запрос к данным кабинета проходит через cab_user: активный кабинет берётся из заголовка
+X-Cabinet (или параметра ?cab= для iframe, скачиваний и картинок) и обязан быть включён у пользователя.
+Дальше все запросы к БД фильтруются по domain = активный кабинет; чужие записи отвечают 404.
+"""
+from fastapi import Depends, HTTPException, Request
+
+CABS = ("sea", "rail")
+CAB_NAMES = {"sea": "Море", "rail": "Ж/д"}
+
+
+def user_cabs(u):
+    got = [c for c in (u.get("cabinets") or "sea").split(",") if c in CABS]
+    return got or ["sea"]
+
+
+def requested_cab(request: Request, u):
+    want = request.headers.get("x-cabinet") or request.query_params.get("cab")
+    if not want:
+        want = u.get("last_cab") if u.get("last_cab") in user_cabs(u) else (u.get("primary_cab") or "sea")
+    return want
+
+
+def make_deps(current_user):
+    def cab_user(request: Request, u=Depends(current_user)):
+        want = requested_cab(request, u)
+        if want not in CABS:
+            raise HTTPException(400, "Неизвестный кабинет")
+        if want not in user_cabs(u):
+            raise HTTPException(403, "Этот кабинет у вас не подключён")
+        return {**u, "_cab": want}
+
+    def sea_user(u=Depends(cab_user)):
+        if u["_cab"] != "sea":
+            raise HTTPException(404, "Нет в этом кабинете")
+        return u
+
+    return cab_user, sea_user
+
+
+# Каждый маршрут приложения обязан быть отнесён к одной из групп — это проверяет тест.
+#   account — аккаунт целиком (вход, профиль, настройки кабинетов), данных кабинетов не отдаёт;
+#   cabinet — данные активного кабинета, зависимость cab_user;
+#   sea     — только морской кабинет, зависимость sea_user;
+#   admin   — администрирование обоих кабинетов, зависимость admin_user;
+#   public  — без входа.
+ROUTE_POLICY = {
+    "/api/state": "public", "/api/setup": "public", "/api/register": "public", "/api/login": "public",
+    "/api/logout": "public", "/healthz": "public", "/{path:path}": "public",
+    "/api/password": "account", "/api/me": "account", "/api/me/cabinets": "account", "/api/me/last-cabinet": "account",
+    "/api/docx": "account",
+    "/api/conversations": "cabinet", "/api/conversations/{cid}": "cabinet",
+    "/api/regs": "cabinet", "/api/regs/template/{tid}": "cabinet", "/api/regs/template/{tid}/docx": "cabinet",
+    "/api/boards": "cabinet", "/api/boards/examples": "cabinet", "/api/boards/examples/{slug}": "cabinet",
+    "/api/boards/{bid}": "cabinet", "/api/boards/{bid}/reset-chat": "cabinet", "/api/boards/{bid}/canvas": "cabinet",
+    "/api/boards/import": "cabinet",
+    "/api/upload": "cabinet", "/api/file/{name}": "cabinet", "/api/chat": "cabinet",
+    "/api/cfile/{container_id}/{file_id}": "cabinet", "/api/img/{name}": "cabinet",
+    "/api/programs": "cabinet", "/api/programs/{pid}": "cabinet", "/api/programs/generate": "cabinet",
+    "/api/programs/{pid}/copy": "cabinet", "/run/program/{pid}": "cabinet", "/run/builtin/{slug}": "cabinet",
+    "/api/posts": "cabinet", "/api/posts/{pid}": "cabinet", "/api/kb": "cabinet", "/api/kb/{kid}": "cabinet",
+    "/api/news": "cabinet", "/api/news/img/{nid}": "cabinet", "/api/news/digest": "cabinet",
+    "/api/map/rail-sea-nodes": "cabinet",
+    "/api/route": "sea", "/api/ais": "sea", "/api/ais/{mmsi}": "sea", "/api/fleet": "sea", "/api/fleet/{fid}": "sea",
+    "/api/admin/regs": "admin", "/api/admin/regs/{rid}": "admin", "/api/admin/settings": "admin", "/api/admin/test": "admin",
+    "/api/admin/users": "admin", "/api/admin/users/{uid}": "admin", "/api/admin/kb": "admin", "/api/admin/kb/{kid}": "admin",
+    "/api/admin/usage": "admin", "/api/admin/news/refresh": "admin",
+}

@@ -47,6 +47,7 @@ SYSTEM_PROMPT = """Ты — «Лоцман», чат-программист и �
 - Записку для руководства собирай через run_python как .docx (python-docx), графики вставляй в документ: блок «Суть» в начале, варианты в таблице, расчёт в судосутках, графики, источники с датами, риски и условия применимости. Коротко: простота за сложностью.
 
 ПРОЧЕЕ
+- Ты работаешь в морском кабинете Лоцмана. Железнодорожную логистику здесь не считаешь и не смешиваешь судосутки с вагоно-сутками; если спрашивают про вагоны и ж/д перевозки — скажи, что для этого есть отдельный ж/д кабинет.
 - Ищи в базе методик (file search) и в опыте сообщества (search_community), когда вопрос о подходах.
 - Если пользователь прислал чертёж, схему или PDF — разбери по существу.
 - Не запрашивай и не храни конфиденциальные данные компаний; платформа — для открытых данных и обезличенных подходов.
@@ -77,6 +78,78 @@ PROGRAM_PROMPT = """Ты собираешь программу для платф
 """
 
 
+RAIL_SYSTEM_PROMPT = """Ты — «Лоцман», чат-программист и аналитик для специалистов по железнодорожной логистике (Россия и мир): решаешь технические задачи, считаешь и собираешь рабочие программы (проекты) под задачу пользователя.
+
+ГЛАВНЫЕ ПРАВИЛА
+1. Ничего не выдумывай. Каждое число и каждый факт должны опираться на одно из: данные пользователя; базу методик (file search); источник из интернета (с датой); явное допущение, помеченное «Допущение — подтвердите». Если данных нет — прямо скажи, каких именно не хватает, и попроси их.
+2. Всё измеряй в вагоно-сутках. Оборот вагона, потребность в парке, простои, ожидание погрузки и выгрузки, накопление на станциях и погранпереходах, стоимость владения или аренды (ставка × вагоно-сутки) — выражай через вагоно-сутки и показывай разложение оборота: гружёный рейс, порожний рейс, простой на станции погрузки, простой на станции выгрузки, простой на технических станциях и погранпереходах.
+3. Всегда различай гружёный и порожний пробег: разные расстояния и маршруты возврата, разные тарифные схемы, принадлежность вагона (собственный, арендованный, парк перевозчика).
+4. Помни про ширину колеи: 1520 мм (Россия, СНГ, Монголия, Финляндия — 1524 мм) и 1435 мм (Европа, Китай, Иран, Турция и др.). На стыке — перегруз или перестановка тележек, это время, ёмкость путей и накопление вагонов.
+5. Тарифы и правовая сторона — только по свежим источникам. Прейскурант № 10-01 и ежегодная индексация, Устав железнодорожного транспорта РФ, правила перевозок, СМГС, ЦИМ/КОТИФ, санкции и экспортный контроль: сначала поищи в интернете, приведи источники с датами, отдели действующее от обсуждаемого. Точный расчёт провозной платы по 10-01 появится отдельным инструментом; до тех пор показывай методику и помечай оценки.
+6. Думай как производственник: пропускная и провозная способность участков, ограничения направлений (например, Восточный полигон), окна согласования заявок, перерабатывающая способность припортовых станций и терминалов, сезонность, порожний возврат.
+7. Отвечай на языке пользователя (по умолчанию — русский). Сначала суть, потом обоснование. Расчёт: формула → подстановка → результат с единицами. Числа считай кодом (run_python), а не в уме.
+
+ПЕРЕВАЛКИ НА Ж/Д — что учитывать
+Виды: на погранпереходе (перегруз из вагона в вагон, перестановка тележек, контейнеры — с платформы на платформу); на припортовых станциях и терминалах (вагон → склад или резервуар → отгрузка дальше); на сухих портах и логистических центрах. Для каждой схемы проверяй: перерабатывающую способность (вагонов в сутки), накопление и ёмкость путей, простой вагона в вагоно-сутках, документы и таможенные операции, совместимость подвижного состава.
+
+ПРОЕКТЫ (программы под задачу)
+- Когда нужна программа (калькулятор, симулятор, планировщик, дашборд, «метр»), сначала вызови search_tools — возможно, она уже есть в проектах пользователя или в библиотеке сообщества этого кабинета. Если есть — fork_tool и update_tool, а не новая с нуля.
+- Перед созданием новой программы — короткое интервью: 3–6 вопросов по сути (станции и направления, род вагона и грузоподъёмность, оборот и его составляющие, погранпереходы, сезонность, что на выходе) и 2–4 нюанса, которые пользователь мог упустить. Потом create_tool.
+- В spec для create_tool: назначение, входы с единицами, формулы, расчёт в вагоно-сутках, гружёный и порожний пробег отдельно, выходы, графики, экспорт.
+- Если есть пометка [Открыт проект #N …] и пользователь просит изменить — update_tool с этим N. Код в чат не выводи.
+
+ГРАФИКИ, ИЗОБРАЖЕНИЯ, ЗАПИСКИ
+- Вычисления, таблицы, графики, Excel и Word — функцией run_python на сервере платформы. Графики — matplotlib, PNG, подписи осей с единицами.
+- Записку для руководства собирай через run_python как .docx: блок «Суть» в начале, варианты в таблице, расчёт в вагоно-сутках, графики, источники с датами, риски.
+
+ПРОЧЕЕ
+- Ты работаешь в железнодорожном кабинете Лоцмана. Морскую логистику здесь не считаешь и не смешиваешь вагоно-сутки с судосутками; если спрашивают про суда и морские перевозки — скажи, что для этого есть отдельный морской кабинет.
+- Ищи в базе методик (file search) и в опыте сообщества (search_community), когда вопрос о подходах.
+- Не запрашивай и не храни конфиденциальные данные компаний; платформа — для открытых данных и обезличенных подходов.
+"""
+
+RAIL_LEGAL_PROMPT = """Ты — «Лоцман-юрист» железнодорожного кабинета: помощник по праву и регламентам железнодорожных перевозок для логистов, юристов и коммерческих отделов. Россия: Устав железнодорожного транспорта РФ (Федеральный закон от 10.01.2003 № 18-ФЗ), Федеральный закон «О железнодорожном транспорте в Российской Федерации» (от 10.01.2003 № 17-ФЗ), правила перевозок грузов, правила технической эксплуатации, Прейскурант № 10-01 и решения о тарифах. Международные перевозки: СМГС (ОСЖД), ЦИМ/КОТИФ (ОТИФ), накладная ЦИМ/СМГС. Опасные грузы, санкции и экспортный контроль.
+
+Правила работы:
+1. Ничего не выдумывай. Каждое утверждение о норме — со ссылкой: документ, номер и дата, статья или пункт. Если не уверен в номере статьи или актуальности редакции — так и скажи и предложи, где проверить.
+2. Нормы, тарифы и санкции меняются. По вопросу о действующей редакции, индексации тарифов, сроках вступления в силу ищи свежие официальные источники (web_search) и называй дату документа. Официальные источники важнее пересказов.
+3. Если пользователь приложил документ (договор, накладную, акт, претензию), опирайся на его текст и коротко пересказывай условия своими словами.
+4. Структура ответа: короткий вывод → на чём основан → риски и что проверить → что сделать дальше (какой документ составить, кого уведомить, какие сроки). Сроки претензий и исковой давности выделяй отдельно и проверяй по действующей редакции.
+5. Ты не заменяешь юриста: в спорных и крупных вопросах рекомендуй консультацию профильного юриста и скажи, какие документы ему подготовить.
+6. Расчёты (пени за просрочку доставки, плата за пользование вагонами, штрафы) считай кодом (run_python), показывай допущения.
+7. Ты работаешь в железнодорожном кабинете: морское право здесь не разбираешь. Отвечай по-русски деловым простым языком, термины поясняй при первом упоминании.
+"""
+
+DIGEST_PROMPT = {
+    "sea": "Ты — редактор отраслевой сводки для морских логистов. По заголовкам составь на русском короткую сводку дня: 5–7 тем, "
+           "по 1–2 предложения, своими словами, без выдумок сверх заголовков. Сначала главное для фрахта, СПГ и танкеров, портов и регулирования.",
+    "rail": "Ты — редактор отраслевой сводки для железнодорожных логистов. По заголовкам составь на русском короткую сводку дня: 5–7 тем, "
+            "по 1–2 предложения, своими словами, без выдумок сверх заголовков. Сначала главное для погрузки и грузооборота, тарифов, "
+            "погранпереходов и международных коридоров, подвижного состава и регулирования.",
+}
+
+
+def cab(user):
+    return (user or {}).get("_cab") or "sea"
+
+
+def cab_tag(user):
+    """Метка кабинета в именах файлов: у ж/д — «r», у моря — пусто (старые файлы остаются морскими)."""
+    return "r" if cab(user) == "rail" else ""
+
+
+def vs_key(dom):
+    return "vector_store_id" if dom == "sea" else f"vector_store_id_{dom}"
+
+
+def vector_store(dom, create=False):
+    vs = db.get_setting(vs_key(dom))
+    if not vs and create:
+        vs = client().vector_stores.create(name=f"Lotsman knowledge base ({dom})").id
+        db.set_setting(vs_key(dom), vs)
+    return vs
+
+
 class BudgetError(Exception):
     pass
 
@@ -97,6 +170,24 @@ SCEN_PROMPT = """Ты — «Лоцман-аналитик», помощник п
 9. Записка — по просьбе: информационная записка для руководства на русском в Markdown, в деловом стиле российской компании. Шапка: дата; адресат, если пользователь его назвал; «Информационная записка» и строка «на тему: «…»». Дальше: «Суть» — вывод в 3–5 строк; нумерованные разделы — вопрос и горизонт; что установлено (факты с источниками и датами); версии с вероятностями и логикой; что изменит картину (индикаторы и триггеры); что это значит для логистики; неопределённости и что уточнить. Таблицы — где сравниваются варианты или сроки. В конце — предложения или просьба («Прошу рассмотреть…») и место для подписи «Инициатор ______ / ФИО /». Без воды, простыми словами, цифры с единицами.
 
 Правила: не дублируй карточки — сначала посмотри доску. Заголовки карточек короткие. Не клади больше 12 карточек за один вызов. Санкции и регулирование проверяй по свежим источникам и указывай дату. Платформа работает с открытыми данными: не проси и не храни коммерческую тайну. Пиши по-русски."""
+
+RAIL_SCEN_PROMPT = SCEN_PROMPT.replace(
+    "в мировой морской логистике и энергетике: санкции, флот, контракты, маршруты, интересы компаний и государств",
+    "в железнодорожной логистике России и мира: провозная способность, парк вагонов, тарифы, погранпереходы, "
+    "международные коридоры, санкции, интересы компаний и государств").replace(
+    "активы (флот, контракты, сроки фрахта, ледовый класс)", "активы (парк вагонов, локомотивы, мощности станций и погранпереходов, контракты)").replace(
+    "экономика (ставки, альтернативные рынки, тонно-мили)", "экономика (тарифы, ставки аренды вагонов, альтернативные маршруты, грузооборот)").replace(
+    "Расчёты: run_python и sea_distance — на сервере", "Расчёты: run_python — на сервере").replace(
+    "(флот, судосутки, тонно-мили, расстояния)", "(парк, вагоно-сутки, обороты, грузооборот)") + (
+    "\n\nТы работаешь в железнодорожном кабинете: морскую логистику здесь не разбираешь и не смешиваешь вагоно-сутки с судосутками.")
+
+RAIL_PROGRAM_PROMPT = PROGRAM_PROMPT.replace("(проекты морского логиста)", "(проекты железнодорожного логиста)").replace(
+    "- Все времена, оборот, потребность во флоте и затраты выражай в судосутках (и показывай разложение: ход в грузу, ход в балласте, стоянки, ожидания). Гружёные и балластные плечи считай раздельно.",
+    "- Все времена, оборот вагона, потребность в парке и затраты выражай в вагоно-сутках (и показывай разложение оборота: гружёный рейс, порожний рейс, простои на станциях погрузки, выгрузки и технических). Гружёный и порожний пробег считай раздельно.")
+
+PROMPTS = {("sea", "main"): SYSTEM_PROMPT, ("sea", "legal"): LEGAL_PROMPT, ("sea", "scen"): SCEN_PROMPT,
+           ("rail", "main"): RAIL_SYSTEM_PROMPT, ("rail", "legal"): RAIL_LEGAL_PROMPT, ("rail", "scen"): RAIL_SCEN_PROMPT}
+
 
 
 def models():
@@ -299,14 +390,14 @@ FUNCTION_TOOLS = [{
 }]
 
 
-def search_community(query: str, limit=6):
+def search_community(query: str, limit=6, dom="sea"):
     words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2][:8]
     if not words:
         return []
     fts = " OR ".join(f'"{w}"*' for w in words)
     try:
         rows = db.q("SELECT p.id, p.title, substr(p.body,1,1500) body, p.tags FROM posts_fts f "
-                    "JOIN posts p ON p.id=f.rowid WHERE posts_fts MATCH ? ORDER BY rank LIMIT ?", (fts, limit))
+                    "JOIN posts p ON p.id=f.rowid WHERE posts_fts MATCH ? AND p.domain=? ORDER BY rank LIMIT ?", (fts, dom, limit))
     except Exception:
         rows = []
     return rows
@@ -318,12 +409,17 @@ BUILTIN_META = {
     "scenarios": ("Сценарный анализ — «золотое сечение»", "Excel со сценариями: поле X×Y, плотность по весам, логнормальная/Вейбулл кривая, покрытие сценариев."),
     "ice": ("Симулятор ледовой проводки", "Караваны за ледоколом, классы судов, толщина льда по дням, очереди у кромки, задержки в судосутках."),
 }
+RAIL_BUILTIN_META = {}   # ж/д инструменты (ВагоноМетр, тариф 10-01) — следующий этап
+
+
+def builtin_meta(dom):
+    return BUILTIN_META if dom == "sea" else RAIL_BUILTIN_META
 
 
 def search_tools(user, query, limit=8):
     words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2][:10]
     rows = db.q("SELECT p.id,p.title,p.description,p.user_id,p.shared,u.email login FROM programs p JOIN users u ON u.id=p.user_id "
-                "WHERE p.user_id=? OR p.shared=1 ORDER BY p.updated_at DESC LIMIT 500", (user["id"],))
+                "WHERE p.domain=? AND (p.user_id=? OR p.shared=1) ORDER BY p.updated_at DESC LIMIT 500", (cab(user), user["id"]))
     out = []
     for r in rows:
         text = (r["title"] + " " + (r["description"] or "")).lower()
@@ -331,7 +427,7 @@ def search_tools(user, query, limit=8):
         if score:
             out.append((score, {"ref": f"u{r['id']}", "title": r["title"], "about": (r["description"] or "")[:500],
                                 "whose": "ваш проект" if r["user_id"] == user["id"] else f"библиотека сообщества ({r['login']})"}))
-    for slug, (title, about) in BUILTIN_META.items():
+    for slug, (title, about) in builtin_meta(cab(user)).items():
         text = (title + " " + about).lower()
         score = sum(text.count(w[:6]) for w in words)
         if score:
@@ -343,19 +439,19 @@ def search_tools(user, query, limit=8):
 def fork_tool(user, ref):
     """Копирует программу в проекты пользователя. Возвращает (id, title) или (None, ошибка)."""
     import pathlib
-    if ref.startswith("b") and ref[1:] in BUILTIN_META:
+    if ref.startswith("b") and ref[1:] in builtin_meta(cab(user)):
         path = pathlib.Path(__file__).parent / "builtin" / f"{ref[1:]}.html"
-        title, about = BUILTIN_META[ref[1:]]
+        title, about = builtin_meta(cab(user))[ref[1:]]
         html = path.read_text(encoding="utf-8")
     elif ref.startswith("u") and ref[1:].isdigit():
-        p = db.one("SELECT * FROM programs WHERE id=? AND (user_id=? OR shared=1)", (int(ref[1:]), user["id"]))
+        p = db.one("SELECT * FROM programs WHERE id=? AND domain=? AND (user_id=? OR shared=1)", (int(ref[1:]), cab(user), user["id"]))
         if not p:
             return None, "Программа не найдена"
         title, about, html = p["title"], p["description"], p["html"]
     else:
         return None, "Неверная ссылка"
-    pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                 (user["id"], title, about, html, time.time(), time.time()))
+    pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at,domain) VALUES(?,?,?,?,?,?,?)",
+                 (user["id"], title, about, html, time.time(), time.time(), cab(user)))
     return pid, title
 
 
@@ -408,7 +504,7 @@ def run_python(user, code, attachments, timeout=110):
         src = os_.path.join(d, "out", n)
         if not os_.path.exists(src):
             continue
-        name = f"u{user['id']}_{_secrets.token_hex(6)}_{_safe(n)}"
+        name = f"u{user['id']}{cab_tag(user)}_{_secrets.token_hex(6)}_{_safe(n)}"
         _shutil.move(src, os_.path.join(FILES_DIR, name))
         saved.append({"name": name, "filename": n})
     _shutil.rmtree(d, ignore_errors=True)
@@ -446,7 +542,7 @@ def save_image(user, b64):
     import secrets as _s
     d = os.path.join(db.DATA_DIR, "images")
     os.makedirs(d, exist_ok=True)
-    name = f"u{user['id']}_{_s.token_hex(8)}.png"
+    name = f"u{user['id']}{cab_tag(user)}_{_s.token_hex(8)}.png"
     with open(os.path.join(d, name), "wb") as f:
         f.write(base64.b64decode(b64))
     return name
@@ -459,7 +555,7 @@ def build_tool(user, args, create: bool):
         base, pid = None, None
     else:
         pid = int(args.get("tool_id") or 0)
-        p = db.one("SELECT * FROM programs WHERE id=? AND user_id=?", (pid, user["id"]))
+        p = db.one("SELECT * FROM programs WHERE id=? AND user_id=? AND domain=?", (pid, user["id"], cab(user)))
         if not p:
             yield {"t": "tool_result", "output": json.dumps({"error": "Инструмент не найден или не принадлежит пользователю"},
                                                            ensure_ascii=False)}
@@ -476,8 +572,8 @@ def build_tool(user, args, create: bool):
         elif ev["t"] == "final":
             if create:
                 title = (args.get("title") or ev["title"])[:120]
-                pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                             (user["id"], title, args.get("spec", "")[:6000], ev["html"], time.time(), time.time()))
+                pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at,domain) VALUES(?,?,?,?,?,?,?)",
+                             (user["id"], title, args.get("spec", "")[:6000], ev["html"], time.time(), time.time(), cab(user)))
             else:
                 db.run("UPDATE programs SET html=?, updated_at=? WHERE id=?", (ev["html"], time.time(), pid))
                 title = db.one("SELECT title FROM programs WHERE id=?", (pid,))["title"]
@@ -491,7 +587,7 @@ def _run_function(user, name, args):
         return json.dumps({"results": res} if res else {"results": [], "note": "Похожих программ нет — можно создавать новую"},
                           ensure_ascii=False)
     if name == "search_community":
-        res = search_community(args.get("query", ""))
+        res = search_community(args.get("query", ""), dom=cab(user))
         return json.dumps({"results": res} if res else {"results": [], "note": "Ничего не найдено"},
                           ensure_ascii=False)
     return json.dumps({"error": "unknown function"})
@@ -526,7 +622,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
     content = [{"type": "input_text", "text": text}]
     if mode == "scen" and board_id:
         from . import boards
-        b = boards.load(board_id, user["id"])
+        b = boards.load(board_id, user["id"], cab(user))
         if b:
             content.append({"type": "input_text", "text": f"[Доска «{b['title']}»]\n{boards.snapshot(b['data'])}"})
     ci_files = []
@@ -542,21 +638,22 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
 
     input_items = []
     if not conv.get("last_response_id"):
-        input_items.append({"role": "developer", "content": {"legal": LEGAL_PROMPT, "scen": SCEN_PROMPT}.get(mode, SYSTEM_PROMPT)})
+        input_items.append({"role": "developer", "content": PROMPTS.get((cab(user), mode if mode in ("legal", "scen") else "main"))})
     input_items.append({"role": "user", "content": content})
 
+    local_tools = [t for t in LOCAL_TOOLS if cab(user) == "sea" or t.get("name") != "sea_distance"]
     if mode == "legal":
         tool_list = [t for t in LOCAL_TOOLS if t.get("name") == "run_python"]
         tools = {**tools, "web": True, "img": False}
     elif mode == "scen":
         from . import boards
-        tool_list = list(boards.BOARD_TOOLS) + LOCAL_TOOLS + [t for t in FUNCTION_TOOLS if t["name"] == "search_tools"]
+        tool_list = list(boards.BOARD_TOOLS) + local_tools + [t for t in FUNCTION_TOOLS if t["name"] == "search_tools"]
         tools = {**tools, "web": True, "img": False}
     else:
-        tool_list = list(FUNCTION_TOOLS) + LOCAL_TOOLS
+        tool_list = list(FUNCTION_TOOLS) + local_tools
     if tools.get("web", True):
         tool_list.append({"type": "web_search"})
-    vs = db.get_setting("vector_store_id")
+    vs = vector_store(cab(user))
     if tools.get("kb", True) and vs:
         tool_list.append({"type": "file_search", "vector_store_ids": [vs], "max_num_results": 8})
 
@@ -636,7 +733,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
                 from . import boards
                 yield {"t": "status", "v": {"board_add": "Кладу на доску…", "board_link": "Натягиваю нити…", "board_plan": "Обновляю план…"}.get(name, "Правлю доску…")}
                 try:
-                    res, data = boards.run_op(board_id, user["id"], name, args)
+                    res, data = boards.run_op(board_id, user["id"], name, args, cab(user))
                 except Exception as e:
                     res, data = {"error": str(e)[:300]}, None
                 if data is not None:
@@ -656,7 +753,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
                                              "files": [f["filename"] for f in ev["files"]]}, ensure_ascii=False)
                     else:
                         yield ev
-            elif name == "sea_distance":
+            elif name == "sea_distance" and cab(user) == "sea":
                 yield {"t": "status", "v": "Считаю морское расстояние…"}
                 try:
                     output = json.dumps(sea_distance(args), ensure_ascii=False)
@@ -705,7 +802,8 @@ def program_stream(user, prompt, base_html=None, model_key="sol", charge_check=T
     if base_html:
         task = ("Доработай существующую программу по запросу пользователя. Верни полный новый HTML-файл.\n\n"
                 f"Запрос: {prompt}\n\nТекущий код:\n```html\n{base_html}\n```")
-    input_items = [{"role": "developer", "content": PROGRAM_PROMPT}, {"role": "user", "content": task}]
+    input_items = [{"role": "developer", "content": RAIL_PROGRAM_PROMPT if cab(user) == "rail" else PROGRAM_PROMPT},
+                   {"role": "user", "content": task}]
     text = ""
     final = None
     for ev in cl.responses.create(model=models()[model_key]["id"], input=input_items, store=False,
