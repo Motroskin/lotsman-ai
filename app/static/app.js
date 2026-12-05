@@ -208,6 +208,23 @@ async function chartBase(map) {
       style: { color: "#2B4F73", weight: .7, fillColor: "#183450", fillOpacity: 1 } }).addTo(map));
   } catch (_) {}
 }
+/* Границы стран и подписи: страны, океаны, моря, проливы — появляются по мере приближения */
+let BORDERS = null, LABELS = null;
+async function mapOverlays(map) {
+  try {
+    if (!BORDERS) [BORDERS, LABELS] = await Promise.all([fetch("/static/geo/borders.json").then(r => r.json()), fetch("/static/geo/labels.json").then(r => r.json())]);
+  } catch (_) { return; }
+  const r = L.canvas({ padding: .5 });
+  [-360, 0, 360].forEach(dx => L.geoJSON(BORDERS, { renderer: r, interactive: false, coordsToLatLng: c => L.latLng(c[1], c[0] + dx),
+    style: { color: "#3A6187", weight: .7, opacity: .8 } }).addTo(map));
+  const pane = map.createPane("labels"); pane.style.zIndex = 450; pane.style.pointerEvents = "none";
+  const group = L.layerGroup().addTo(map);
+  const mk = l => L.marker([l.lat, l.lon], { pane: "labels", interactive: false, keyboard: false,
+    icon: L.divIcon({ className: "mlabel k" + l.k, html: `<span>${escH(l.n)}</span>`, iconSize: null }) });
+  const all = LABELS.map(l => [l, mk(l)]);
+  const paint = () => { const z = map.getZoom(); group.clearLayers(); all.forEach(([l, m]) => { if (l.z <= z && (l.k !== "o" || z <= 5)) group.addLayer(m); }); };
+  map.on("zoomend", paint); paint();
+}
 function osmDetail() {
   return L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 14, className: "osm-dark",
     attribution: '© <a href="https://www.openstreetmap.org/copyright">участники OpenStreetMap</a>' });
@@ -582,6 +599,7 @@ async function viewMap() {
   worldMap = L.map("worldmap", { worldCopyJump: true, zoomControl: false, minZoom: 2, maxZoom: 13 }).setView([55, 25], 3);
   L.control.zoom({ position: "bottomright", zoomInTitle: "Приблизить", zoomOutTitle: "Отдалить" }).addTo(worldMap);
   await chartBase(worldMap);
+  mapOverlays(worldMap);
   const [terminals, chokes] = await Promise.all([fetch("/static/geo/terminals.json").then(r => r.json()), fetch("/static/geo/chokepoints.json").then(r => r.json())]);
   const termMarker = t => t.kind === "export"
     ? L.circleMarker([t.lat, t.lon], { radius: 6, color: "#E9A23B", weight: 2, fillColor: "#E9A23B", fillOpacity: .85 }).bindPopup(`<b>${escH(t.name)}</b><br>${escH(t.country)} — экспорт СПГ<br><span style="color:#8ea7bf">Координаты ориентировочные</span>`)

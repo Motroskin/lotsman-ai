@@ -282,6 +282,13 @@ details.think div{white-space:pre-wrap;border-left:2px solid var(--line);padding
 .vcard .note{color:var(--on-dark-2)}
 .mapcount{position:absolute;z-index:500;left:16px;bottom:22px;background:rgba(17,37,56,.92);color:var(--on-dark-2);border:1px solid var(--bridge-line);border-radius:20px;padding:5px 12px;font-size:13px}
 .vmark{background:none;border:0}
+.mlabel{background:none;border:0;white-space:nowrap}
+.mlabel span{display:block;transform:translate(-50%,-50%);font-family:var(--font);text-shadow:0 0 3px #0A1A2A,0 0 6px #0A1A2A}
+.mlabel.kc span{color:#A9BED2;font-size:12px;font-weight:500;letter-spacing:.01em}
+.mlabel.ko span{color:#4F7397;font-size:15px;font-style:italic;letter-spacing:.18em}
+.mlabel.ks span{color:#5F87AE;font-size:12px;font-style:italic;letter-spacing:.04em}
+.mlabel.kt span{color:#7FA6CC;font-size:11px;font-style:italic}
+.mlabel.kt span::before{content:"";display:inline-block;width:4px;height:4px;border-radius:50%;background:#7FA6CC;margin-right:5px;vertical-align:middle}
 .vmark svg{display:block;transition:transform .2s}
 .mappanel h4{font-size:15px;font-weight:600;color:#fff;margin:20px 0 8px}
 .mappanel label.check{display:flex;gap:9px;align-items:center;font-size:14.5px;margin:6px 0;cursor:pointer}
