@@ -361,6 +361,47 @@ def board_create(body: BoardIn, u=Depends(current_user)):
     return {"id": bid}
 
 
+SCEN_SEED_DIR = Path(__file__).parent / "scen_seed"
+
+
+def _scen_examples():
+    out = []
+    for f in sorted(SCEN_SEED_DIR.glob("*.json")):
+        try:
+            out.append(json.loads(f.read_text(encoding="utf-8")))
+        except Exception:
+            continue
+    return out
+
+
+@app.get("/api/boards/examples")
+def board_examples(u=Depends(current_user)):
+    res = []
+    for e in _scen_examples():
+        cards = e["data"]["cards"]
+        res.append({"slug": e["slug"], "title": e["title"], "question": e.get("question"), "about": e.get("about"),
+                    "counts": {k: sum(1 for c in cards if c.get("kind") == k) for k in boards.KINDS},
+                    "links": len(e["data"]["links"])})
+    return res
+
+
+@app.post("/api/boards/examples/{slug}")
+def board_from_example(slug: str, u=Depends(current_user)):
+    e = next((x for x in _scen_examples() if x["slug"] == slug), None)
+    if not e:
+        raise HTTPException(404, "Пример не найден")
+    data = json.loads(json.dumps(e["data"]))
+    for c in data["cards"]:   # «seed:Название» → номер опубликованной программы библиотеки
+        ref = c.get("tool_ref") or ""
+        if ref.startswith("seed:"):
+            p = db.one("SELECT id FROM programs WHERE title=? AND shared=1 ORDER BY id LIMIT 1", (ref[5:],))
+            c["tool_ref"] = f"u{p['id']}" if p else None
+    data = boards.clean_board(data)
+    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                 (u["id"], e["title"][:200], e.get("question"), json.dumps(data, ensure_ascii=False), db.now(), db.now()))
+    return {"id": bid}
+
+
 @app.get("/api/boards/{bid}")
 def board_get(bid: int, u=Depends(current_user)):
     b = own_board(bid, u)

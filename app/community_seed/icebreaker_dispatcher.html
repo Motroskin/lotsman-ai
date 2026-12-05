@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ледокольный диспетчер — симулятор проводок</title>
+<style>
+:root { --navy:#1F3864; --rule:#8EAADB; --pale:#EDF1F9; --light:#D9E2F3; --grey:#5a6b84; --bad:#d0021b; }
+* { box-sizing:border-box; margin:0; padding:0; }
+body { font-family:system-ui,-apple-system,'Segoe UI',sans-serif; background:#f6f8fb; color:#262626; height:100vh; display:flex; flex-direction:column; overflow:hidden; }
+header { background:var(--navy); color:#fff; padding:10px 18px; display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+header h1 { font-size:17px; font-weight:700; }
+header .sub { font-size:12px; opacity:.75; }
+#main { display:flex; flex:1; min-height:0; }
+#sidebar { width:250px; background:#fff; border-right:1px solid #dfe6f0; padding:12px; overflow-y:auto; flex-shrink:0; }
+#sidebar h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--grey); margin:12px 0 6px; }
+#sidebar h2:first-child { margin-top:0; }
+.field { margin-bottom:8px; }
+.field label { display:block; font-size:12px; color:var(--grey); margin-bottom:2px; }
+.field input, .field select { width:100%; padding:5px 7px; border:1px solid #c8d4e4; border-radius:6px; font-size:13px; background:#fff; }
+.field input:focus, .field select:focus { outline:2px solid var(--rule); }
+.checkline { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--grey); margin-bottom:8px; }
+.checkline input { width:auto; }
+.btns { display:flex; flex-direction:column; gap:6px; margin-top:10px; }
+button { padding:8px 10px; border:1px solid #c8d4e4; border-radius:8px; background:#fff; font-size:13px; cursor:pointer; text-align:left; }
+button:hover { background:var(--pale); }
+button.primary { background:var(--navy); color:#fff; border-color:var(--navy); font-weight:600; }
+button.primary:hover { background:#2a4a80; }
+#content { flex:1; display:flex; flex-direction:column; min-width:0; }
+#statusBar { padding:8px 16px; font-size:13px; color:#33475e; background:var(--pale); border-bottom:1px solid #dfe6f0; }
+#statusBar .bad { color:var(--bad); font-weight:700; }
+#tabs { display:flex; gap:2px; padding:8px 12px 0; background:#fff; border-bottom:1px solid #dfe6f0; }
+#tabs div { padding:7px 14px; font-size:13px; cursor:pointer; border-radius:8px 8px 0 0; color:var(--grey); border:1px solid transparent; }
+#tabs div.active { background:var(--pale); color:var(--navy); font-weight:600; border-color:#dfe6f0; border-bottom-color:var(--pale); }
+.pane { flex:1; min-height:0; overflow:auto; padding:10px 14px; }
+canvas { width:100%; height:100%; display:block; }
+#chart { height:auto; }
+#pane-chart, #pane-route { padding:6px; }
+#log { height:118px; overflow-y:auto; background:#0e1a2e; color:#cfe0f5; font:11px/1.55 ui-monospace,monospace; padding:8px 12px; flex-shrink:0; }
+#log span { color:#7fa3d0; margin-right:8px; }
+table { border-collapse:collapse; width:100%; font-size:12.5px; background:#fff; }
+th, td { border:1px solid #dfe6f0; padding:5px 8px; text-align:left; }
+th { background:var(--light); color:var(--navy); position:sticky; top:0; }
+tr.st-distress td { background:#fdeaea; }
+tr.st-escorted td { background:#eaf3fd; }
+tr.st-arrived td { color:#8a97a8; }
+td.best { background:#e3f5e6; font-weight:700; }
+td.bad { background:#fdeaea; }
+.kpirow { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+.kpi { background:#fff; border:1px solid #dfe6f0; border-left:4px solid var(--navy); border-radius:8px; padding:10px 14px; min-width:140px; }
+.kpi .v { font-size:22px; font-weight:700; color:var(--navy); }
+.kpi .l { font-size:11.5px; color:var(--grey); }
+.kpi .s { font-size:11px; color:#8a97a8; margin-top:2px; }
+h3 { font-size:14px; color:var(--navy); margin:16px 0 6px; }
+.hint { font-size:12.5px; color:var(--grey); margin-bottom:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ледокольный диспетчер</h1>
+  <span class="sub">имитационная модель проводок по трассе · порт SimPy-прототипа · детерминированный seed</span>
+</header>
+<div id="main">
+  <div id="sidebar">
+    <h2>Мир</h2>
+    <div class="field"><label>Seed (воспроизводимость)</label><input id="pSeed" type="number" value="64"></div>
+    <div class="field"><label>Судов</label><input id="pShips" type="number" value="40" min="1" max="150"></div>
+    <div class="field"><label>Ледоколов</label><input id="pIB" type="number" value="4" min="0" max="8"></div>
+    <div class="field"><label>Горизонт, ч</label><input id="pTime" type="number" value="3600" step="120"></div>
+    <h2>Правила</h2>
+    <div class="field"><label>Стратегия диспетчера</label><select id="pStrategy"></select></div>
+    <div class="field"><label>Макс. караван, судов</label><input id="pConvoy" type="number" value="3" min="1" max="6"></div>
+    <div class="field"><label>Лимит ожидания до бедствия, ч</label><input id="pWait" type="number" value="240" step="24"></div>
+    <div class="field"><label>Скорость анимации, шагов/кадр</label><input id="pSpeed" type="number" value="2" min="1" max="50"></div>
+    <h2>Диаграмма</h2>
+    <div class="field"><label>Вертикальный масштаб, px/час</label><input id="pScale" type="number" value="0.6" min="0.1" max="3" step="0.1"></div>
+    <label class="checkline"><input id="pFollow" type="checkbox" checked> следить за текущим временем</label>
+    <label class="checkline"><input id="pLabels" type="checkbox" checked> подписи судов</label>
+    <div class="btns">
+      <button id="btnRun" class="primary">▶ Пуск</button>
+      <button id="btnStep">⏭ Один шаг (+6 ч)</button>
+      <button id="btnFast">⏩ Прогнать до конца</button>
+      <button id="btnCompare">⚖ Сравнить все стратегии</button>
+      <button id="btnReset">↺ Сброс</button>
+    </div>
+  </div>
+  <div id="content">
+    <div id="statusBar"></div>
+    <div id="tabs">
+      <div id="tab-chart" class="active">Диаграмма движения</div>
+      <div id="tab-route">Трасса сейчас</div>
+      <div id="tab-ships">Суда</div>
+      <div id="tab-results">Итоги</div>
+      <div id="tab-compare">Сравнение стратегий</div>
+    </div>
+    <div class="pane" id="pane-chart"><canvas id="chart"></canvas></div>
+    <div class="pane" id="pane-route" style="display:none"><canvas id="route"></canvas></div>
+    <div class="pane" id="pane-ships" style="display:none"><div id="shipsTable"></div></div>
+    <div class="pane" id="pane-results" style="display:none"><div id="resultsPane"><p class="hint">Итоги появятся после прогона.</p></div></div>
+    <div class="pane" id="pane-compare" style="display:none"><div id="comparePane"><p class="hint">Нажмите «Сравнить все стратегии»: один и тот же мир будет прогнан каждой стратегией.</p></div></div>
+  </div>
+</div>
+<div id="log"></div>
+<script>
+/* ============================================================
+   ЯДРО СИМУЛЯЦИИ «Ледокольный диспетчер» (без DOM-зависимостей)
+   Порт и доработка Python/SimPy-прототипа.
+   Исправления против прототипа:
+   1) Ледовые секции: параметры волны (фаза/амплитуда/частота)
+      фиксируются при генерации, а не при каждом вызове.
+   2) Караваны реально собираются до maxConvoy судов (попутные
+      подбираются по пути).
+   3) Учёт времени эскорта централизован; ледокол отпускает
+      суда, когда те снова могут идти сами быстрее каравана.
+   ============================================================ */
+'use strict';
+
+/* ---------- Seeded RNG (mulberry32) ---------- */
+function makeRng(seed) {
+  let a = seed >>> 0;
+  const rng = function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  rng.uniform = (lo, hi) => lo + (hi - lo) * rng();
+  rng.choice = (arr) => arr[Math.floor(rng() * arr.length)];
+  rng.weighted = (items, weights) => {
+    const total = weights.reduce((s, w) => s + w, 0);
+    let r = rng() * total;
+    for (let i = 0; i < items.length; i++) { r -= weights[i]; if (r <= 0) return items[i]; }
+    return items[items.length - 1];
+  };
+  return rng;
+}
+
+/* ---------- Константы предметной области ---------- */
+const SHIP_CLASSES = {
+  A7: { iceLimit: 5, speeds: { 0: null, 1: null, 2: null, 3: 13, 4: 11, 5: 9, 6: 8 } },
+  A4: { iceLimit: 3, speeds: { 0: null, 1: 14, 2: 10, 3: 8, 4: 8, 5: 8, 6: 8 } },
+  I2: { iceLimit: 2, speeds: { 0: null, 1: 10, 2: 7, 3: 8, 4: 8, 5: 8, 6: 8 } }
+};
+const IB_SPEEDS = { 0: 14, 1: 14, 2: 14, 3: 14, 4: 12, 5: 10, 6: 8 };
+
+const STRATEGIES = {
+  fifo:    { name: 'Базовая: ближайшее ожидающее (FIFO по дистанции)' },
+  delay:   { name: 'Наиболее опаздывающему судну' },
+  ice:     { name: 'Судну в тяжелейшем льду' },
+  distdel: { name: 'Дистанция + опоздание' },
+  smart:   { name: 'Умный диспетчер (кризисные точки, коорд. ЛК)' },
+  adaptive:{ name: 'Адаптивная комплексная (режимы нагрузки)' },
+  claude:  { name: '⭐ Диспетчер Клода: кластеры + предикция + зоны' },
+  kromka:  { name: '⭐ Клод + умное ожидание на кромке (staging)' }
+};
+
+const DEFAULTS = {
+  simTime: 3600, nShips: 40, nIcebreakers: 4, nSections: 20,
+  totalLength: 2500, estTransit: 288, dt: 6, maxWait: 240,
+  maxConvoy: 3, seed: 64, strategy: 'smart',
+  iceWeights: [0.05, 0.05, 0.05, 0.10, 0.30, 0.25, 0.20],
+  classWeights: { A7: 0.5, A4: 0.3, I2: 0.2 }
+};
+
+/* ---------- Модель ---------- */
+class Simulation {
+  constructor(params) {
+    this.p = Object.assign({}, DEFAULTS, params || {});
+    this.rng = makeRng(this.p.seed);
+    this.now = 0;
+    this.events = [];
+    this.genIce();
+    this.genShips();
+    this.genIcebreakers();
+    this.finished = false;
+  }
+
+  log(msg) { this.events.push({ t: this.now, msg }); if (this.events.length > 400) this.events.shift(); }
+
+  /* --- Лёд: параметры волны фиксируются один раз (фикс бага №1) --- */
+  genIce() {
+    const secLen = this.p.totalLength / this.p.nSections;
+    this.sections = [];
+    for (let i = 0; i < this.p.nSections; i++) {
+      this.sections.push({
+        start: i * secLen, end: (i + 1) * secLen,
+        base: this.rng.weighted([0, 1, 2, 3, 4, 5, 6], this.p.iceWeights),
+        phase: this.rng.uniform(0, 2 * Math.PI),
+        amp: this.rng.uniform(0, 2),
+        freq: this.rng.uniform(0.001, 0.005)
+      });
+    }
+  }
+  iceAt(pos, t) {
+    const s = this.sections[Math.min(this.sections.length - 1, Math.max(0, Math.floor(pos / (this.p.totalLength / this.p.nSections))))];
+    const level = s.base + s.amp * Math.sin(s.freq * t + s.phase);
+    return Math.min(6, Math.max(0, Math.round(level)));
+  }
+
+  genShips() {
+    this.ships = [];
+    const classes = Object.keys(this.p.classWeights);
+    const weights = classes.map(c => this.p.classWeights[c]);
+    for (let i = 0; i < this.p.nShips; i++) {
+      const dir = this.rng.choice(['east', 'west']);
+      const startPos = dir === 'east' ? 0 : this.p.totalLength;
+      const startTime = this.rng.uniform(0, this.p.simTime * 0.8);
+      const extra = this.rng.weighted([0, 24, 48, 72], [0.1, 0.45, 0.4, 0.05]);
+      this.ships.push({
+        id: i, name: '#' + (i + 1),
+        iceClass: this.rng.weighted(classes, weights),
+        dir, pos: startPos, startPos,
+        endPos: dir === 'east' ? this.p.totalLength : 0,
+        baseSpeed: this.rng.uniform(16, 19),
+        startTime, scheduleTime: startTime + this.p.estTransit + extra,
+        buffer: extra, status: 'pending',  // pending|sailing|waiting|distress|escorted|arrived
+        ib: null, waitTime: 0, totalWait: 0, escortTime: 0,
+        arrTime: null, track: []
+      });
+    }
+  }
+
+  genIcebreakers() {
+    this.icebreakers = [];
+    for (let i = 0; i < this.p.nIcebreakers; i++) {
+      const pos = this.rng.uniform(0, this.p.totalLength);
+      this.icebreakers.push({
+        id: i, name: 'I/B-' + (i + 1),
+        pos,
+        dir: this.rng.choice(['east', 'west']),
+        convoy: [], target: null,
+        status: 'patrolling', workTime: 0, escorts: 0,
+        track: [[0, pos, 'start']]
+      });
+    }
+  }
+
+  /* --- Нужна ли судну помощь прямо сейчас --- */
+  needsHelp(ship) {
+    if (['arrived', 'escorted', 'pending'].includes(ship.status)) return false;
+    if (ship.status === 'staged') return true; /* ждёт проводку на кромке */
+    const ice = this.iceAt(ship.pos, this.now);
+    const cls = SHIP_CLASSES[ship.iceClass];
+    if (ice > cls.iceLimit) return true;
+    if (ice === cls.iceLimit) {
+      const sp = cls.speeds[ice];
+      if (sp !== null && sp <= 8) return true;
+    }
+    return false;
+  }
+
+  candidates() {
+    return this.ships.filter(s =>
+      ['waiting', 'distress', 'sailing', 'staged'].includes(s.status) &&
+      s.ib === null && s.startTime <= this.now && this.needsHelp(s));
+  }
+
+  /* Предикция: через сколько часов судно упрётся в непроходимый для него лёд (horizon ч) */
+  hoursToBlock(ship, horizon) {
+    const cls = SHIP_CLASSES[ship.iceClass];
+    let pos = ship.pos;
+    for (let h = 0; h <= horizon; h += this.p.dt) {
+      const ice = this.iceAt(pos, this.now + h);
+      if (ice > cls.iceLimit) return h;
+      const lim = cls.speeds[ice];
+      const sp = lim === null ? ship.baseSpeed : lim;
+      pos += (ship.dir === 'east' ? 1 : -1) * sp * this.p.dt;
+      if (pos <= 0 || pos >= this.p.totalLength) return Infinity; /* дойдёт раньше */
+    }
+    return Infinity;
+  }
+
+  /* «Диспетчер Клода»: ценность миссии = срочность × кластер × близость × координация зон */
+  claudePick(ib) {
+    const horizon = 36;
+    const free = s => s.ib === null && !this.icebreakers.some(o => o !== ib && o.target === s);
+    /* кандидаты: кому плохо сейчас + кому станет плохо в горизонте */
+    const nowC = this.candidates().filter(free);
+    const soonC = this.ships.filter(s =>
+      s.status === 'sailing' && free(s) && s.startTime <= this.now &&
+      !nowC.includes(s) && this.hoursToBlock(s, horizon) < horizon);
+    const all = nowC.concat(soonC);
+    if (!all.length) return null;
+
+    const dist = s => Math.abs(s.pos - ib.pos);
+    const value = s => {
+      let v;
+      if (s.status === 'distress') v = 1200;
+      else if (s.status === 'waiting') v = 420 + 620 * Math.min(1, s.waitTime / this.p.maxWait);
+      else if (s.status === 'staged') v = 460 + 400 * Math.min(1, s.waitTime / this.p.maxWait);
+      else if (nowC.includes(s)) v = 400;
+      else {
+        v = 170 * (1 - this.hoursToBlock(s, horizon) / horizon); /* превентив: чем ближе блок, тем ценнее */
+        if (Math.abs(s.pos - ib.pos) > 400) v *= 0.5; /* дальний превентив — не наша забота */
+      }
+      /* кластер: другие кандидаты того же направления рядом → одна миссия закрывает нескольких */
+      const nearby = all.filter(o => o !== s && o.dir === s.dir && Math.abs(o.pos - s.pos) < 120).length;
+      v += 160 * Math.min(nearby, this.p.maxConvoy - 1);
+      /* дедлайн */
+      const remaining = Math.abs(s.endPos - s.pos);
+      v += 0.3 * Math.max(0, (this.now + remaining / 8) - s.scheduleTime);
+      /* близость */
+      v = v / (1 + dist(s) / 210);
+      /* координация: судно заметно ближе к другому свободному ЛК → уступаем */
+      const closer = this.icebreakers.some(o => o !== ib && o.convoy.length === 0 &&
+        Math.abs(o.pos - s.pos) < dist(s) * 0.6);
+      if (closer) v *= 0.5;
+      return v;
+    };
+
+    const scored = all.map(s => ({ s, v: value(s) })).sort((a, b) => b.v - a.v);
+    const best = scored[0];
+    /* гистерезис направления: разворот только если чужое направление ощутимо ценнее */
+    const ahead = scored.filter(x => (x.s.pos >= ib.pos) === (ib.dir === 'east'));
+    if (ahead.length && best.s !== ahead[0].s && best.v < ahead[0].v * 1.25) return ahead[0].s;
+    return best.s;
+  }
+
+  /* Якорная точка зоны для claude-позиционирования: центр тяжести льда ≥4 в своей зоне */
+  claudeAnchor(ib) {
+    const nIB = Math.max(1, this.icebreakers.length);
+    const zone = this.p.totalLength / nIB;
+    const z0 = ib.id * zone, z1 = z0 + zone;
+    let wsum = 0, psum = 0;
+    for (let x = z0; x <= z1; x += zone / 12) {
+      const w = Math.max(0, this.iceAt(x, this.now) - 3);
+      wsum += w; psum += w * x;
+    }
+    return wsum > 0 ? psum / wsum : (z0 + z1) / 2;
+  }
+
+  /* --- Выбор цели по стратегии --- */
+  pickTarget(ib) {
+    const cands = this.candidates().filter(s => !this.icebreakers.some(o => o !== ib && o.target === s));
+    if (!cands.length) return null;
+    const dist = s => Math.abs(s.pos - ib.pos);
+    const delay = s => {
+      const remaining = Math.abs(s.endPos - s.pos);
+      const eta = this.now + remaining / 8;
+      return Math.max(0, eta - s.scheduleTime);
+    };
+    const iceSev = s => this.iceAt(s.pos, this.now) - SHIP_CLASSES[s.iceClass].iceLimit;
+
+    switch (this.p.strategy) {
+      case 'fifo':
+        return cands.sort((a, b) => dist(a) - dist(b))[0];
+      case 'delay':
+        return cands.sort((a, b) => delay(b) - delay(a))[0];
+      case 'ice':
+        return cands.sort((a, b) => (iceSev(b) - iceSev(a)) || (dist(a) - dist(b)))[0];
+      case 'distdel':
+        return cands.sort((a, b) => {
+          const sa = dist(a) / (Math.max(1, a.scheduleTime - this.now));
+          const sb = dist(b) / (Math.max(1, b.scheduleTime - this.now));
+          return sa - sb;
+        })[0];
+      case 'smart': {
+        // Кризис: бедствие или долгое ожидание — вес 100+, затем лёд, затем дистанция.
+        const score = s => {
+          let v = 0;
+          if (s.status === 'distress') v += 1000;
+          if (s.status === 'waiting') v += 100 * Math.min(1, s.waitTime / this.p.maxWait) * 5;
+          v += Math.max(0, iceSev(s)) * 60;
+          v += delay(s) * 0.5;
+          v += 500 / (dist(s) + 25);
+          // соседний ледокол ближе? уступаем
+          const closer = this.icebreakers.filter(o => o !== ib && o.convoy.length === 0 &&
+            Math.abs(o.pos - s.pos) < dist(s)).length;
+          v /= (1 + closer);
+          return v;
+        };
+        return cands.sort((a, b) => score(b) - score(a))[0];
+      }
+      case 'claude':
+      case 'kromka':
+        return this.claudePick(ib);
+      case 'adaptive': {
+        const active = this.ships.filter(s => !['arrived', 'pending'].includes(s.status)).length;
+        const iceSev5 = [];
+        for (let x = 0; x < this.p.totalLength; x += this.p.totalLength / 10) iceSev5.push(this.iceAt(x, this.now));
+        const iceAvg = iceSev5.reduce((a, b) => a + b, 0) / iceSev5.length;
+        const mode = iceAvg > 3.5 ? 'ice' : (active > this.icebreakers.length * 4 ? 'load' : 'norm');
+        const score = s => {
+          const cw = { I2: 3, A4: 2, A7: 1 }[s.iceClass] * 100;
+          let v = cw + Math.max(0, iceSev(s)) * 200 + (s.status === 'distress' ? 1000 : 0);
+          if (mode === 'ice') v = v * (1 + this.iceAt(s.pos, this.now) / 2) / (dist(s) + 1);
+          else if (mode === 'load') v = v * (1 + delay(s) / 100) / Math.sqrt(dist(s) + 1);
+          else v = v * (1 + delay(s) / 200) / Math.pow(dist(s) + 1, 0.75);
+          return v;
+        };
+        return cands.sort((a, b) => score(b) - score(a))[0];
+      }
+      default:
+        return cands.sort((a, b) => dist(a) - dist(b))[0];
+    }
+  }
+
+  /* --- Шаг симуляции --- */
+  step() {
+    if (this.finished) return false;
+    const dt = this.p.dt;
+
+    /* Суда без эскорта */
+    for (const s of this.ships) {
+      if (s.status === 'pending' && s.startTime <= this.now) {
+        s.status = 'sailing';
+        s.track.push([this.now, s.pos, 'start']); /* стартовая точка — строго от края трассы */
+        this.log(`${s.name} (${s.iceClass}) выходит на трассу`);
+      }
+      if (!['sailing', 'waiting', 'distress', 'staged'].includes(s.status)) continue;
+
+      const ice = this.iceAt(s.pos, this.now);
+      const cls = SHIP_CLASSES[s.iceClass];
+
+      /* --- Умное ожидание на кромке (только стратегия kromka) --- */
+      if (this.p.strategy === 'kromka' && ice <= cls.iceLimit) {
+        const tb = this.hoursToBlock(s, 12);
+        if (s.status === 'staged') {
+          if (tb > 12) { s.status = 'sailing'; s.waitTime = 0; } /* путь чист — снимаемся */
+          else {
+            s.waitTime += dt * 0.5; /* безопасная стоянка: риск копится вдвое медленнее */
+            s.totalWait += dt;
+            if (s.waitTime >= this.p.maxWait) { s.status = 'distress'; this.log(`⚠ ${s.name} в бедствии на кромке`); }
+            s.track.push([this.now, s.pos, 'staged']);
+            continue;
+          }
+        } else if (s.status === 'sailing' && tb <= 6) {
+          /* стойкость блока: где упрёмся и будет ли там лёд через 12 ч после подхода */
+          let bp = s.pos;
+          for (let h = 0; h < tb; h += dt) {
+            const iceH = this.iceAt(bp, this.now + h);
+            const lim2 = cls.speeds[iceH];
+            bp += (s.dir === 'east' ? 1 : -1) * (lim2 === null ? s.baseSpeed : lim2) * dt;
+          }
+          const persistent = this.iceAt(bp, this.now + tb + 12) > cls.iceLimit;
+          const ibNear = this.icebreakers.some(ib2 => ib2.convoy.length < this.p.maxConvoy && Math.abs(ib2.pos - s.pos) < 150);
+          if (persistent && !ibNear) {
+            s.status = 'staged';
+            this.log(`${s.name} встаёт на кромке: стойкий блок через ~${tb} ч`);
+            s.track.push([this.now, s.pos, 'staged']);
+            continue;
+          }
+        }
+      }
+
+      if (ice <= cls.iceLimit) {
+        if (s.status !== 'sailing') { s.status = 'sailing'; s.waitTime = 0; }
+        const lim = cls.speeds[ice];
+        const speed = lim === null ? s.baseSpeed : lim;
+        const d = speed * dt;
+        s.pos = s.dir === 'east' ? Math.min(s.pos + d, s.endPos) : Math.max(s.pos - d, s.endPos);
+        s.track.push([this.now, s.pos, s.status]);
+        if (s.pos === s.endPos) {
+          s.status = 'arrived'; s.arrTime = this.now;
+          this.log(`${s.name} прибыло самостоятельно (${(this.now - s.startTime).toFixed(0)} ч в пути)`);
+        }
+      } else {
+        if (s.status === 'sailing') { s.status = 'waiting'; s.waitTime = 0; }
+        s.waitTime += dt; s.totalWait += dt;
+        if (s.status === 'waiting' && s.waitTime >= this.p.maxWait) {
+          s.status = 'distress'; this.log(`⚠ ${s.name} в бедствии (лёд ${ice}, ожидание ${s.waitTime} ч)`);
+        }
+        s.track.push([this.now, s.pos, s.status]);
+      }
+    }
+
+    /* Ледоколы */
+    for (const ib of this.icebreakers) {
+      const ice = this.iceAt(ib.pos, this.now);
+      const ibMax = IB_SPEEDS[ice];
+
+      if (ib.convoy.length > 0) {
+        /* Ведение каравана */
+        const convoySpeed = Math.min(ibMax, 8);
+        // отпускаем суда, которым снова можно и быстрее самим
+        for (const s of [...ib.convoy]) {
+          const si = this.iceAt(s.pos, this.now);
+          const cls = SHIP_CLASSES[s.iceClass];
+          const lim = cls.speeds[si];
+          if (si <= cls.iceLimit && (lim === null || lim > convoySpeed)) {
+            ib.convoy.splice(ib.convoy.indexOf(s), 1);
+            s.ib = null; s.status = 'sailing';
+            this.log(`${s.name} покидает караван ${ib.name}`);
+          }
+        }
+        // движение каравана
+        const arrived = [];
+        for (const s of ib.convoy) {
+          const d = convoySpeed * dt;
+          s.pos = s.dir === 'east' ? Math.min(s.pos + d, s.endPos) : Math.max(s.pos - d, s.endPos);
+          s.escortTime += dt;
+          s.track.push([this.now, s.pos, 'escorted']);
+          if (s.pos === s.endPos) arrived.push(s);
+        }
+        if (ib.convoy.length) {
+          ib.pos = ib.convoy.reduce((a, s) => a + s.pos, 0) / ib.convoy.length;
+          ib.workTime += dt; ib.status = 'escorting';
+          ib.track.push([this.now, ib.pos, 'escorting']);
+        }
+        for (const s of arrived) {
+          ib.convoy.splice(ib.convoy.indexOf(s), 1);
+          s.status = 'arrived'; s.arrTime = this.now; s.ib = null; ib.escorts++;
+          this.log(`${s.name} прибыло в составе каравана ${ib.name}`);
+        }
+        /* Подбор попутных по пути (фикс бага №2 — караваны реально растут) */
+        if (ib.convoy.length > 0 && ib.convoy.length < this.p.maxConvoy) {
+          for (const s of this.candidates()) {
+            if (ib.convoy.length >= this.p.maxConvoy) break;
+            if (s.dir === ib.convoy[0].dir && Math.abs(s.pos - ib.pos) < 40) {
+              s.ib = ib; s.status = 'escorted'; ib.convoy.push(s);
+              this.log(`${ib.name} подобрал попутное ${s.name} (караван: ${ib.convoy.length})`);
+            }
+          }
+        }
+        if (ib.convoy.length === 0) { ib.status = 'patrolling'; ib.target = null; }
+      } else if (ib.target && ib.target.status !== 'arrived' && ib.target.ib === null) {
+        /* Движение к цели / сопровождение рядом */
+        const t = ib.target;
+        const d = ibMax * dt;
+        const before = ib.pos;
+        ib.pos = t.pos > ib.pos ? Math.min(ib.pos + d, t.pos) : Math.max(ib.pos - d, t.pos);
+        ib.dir = t.pos >= before ? 'east' : 'west';
+        ib.status = 'moving'; ib.workTime += dt;
+        ib.track.push([this.now, ib.pos, 'moving']);
+        if (Math.abs(ib.pos - t.pos) < 1) {
+          if (this.needsHelp(t)) {
+            t.ib = ib; t.status = 'escorted'; ib.convoy.push(t); ib.target = null;
+            this.log(`${ib.name} начинает проводку ${t.name}`);
+          } else if ((this.p.strategy === 'claude' || this.p.strategy === 'kromka') && this.hoursToBlock(t, 36) < 36) {
+            /* превентив: идём рядом до входа судна в тяжёлый лёд */
+            ib.status = 'shadowing';
+          } else {
+            ib.target = null; /* угроза прошла — освобождаемся */
+          }
+        }
+      } else {
+        /* Выбор новой цели или патруль */
+        ib.target = this.pickTarget(ib);
+        if (ib.target) {
+          ib.track.push([this.now, ib.pos, 'moving']); /* без дыр в треке в шаг выбора цели */
+        }
+        if (!ib.target) {
+          if (this.p.strategy === 'claude' || this.p.strategy === 'kromka') {
+            /* умное позиционирование: к центру тяжести льда своей зоны */
+            const anchor = this.claudeAnchor(ib);
+            const pSpeed = ibMax * 0.7;
+            const d = pSpeed * dt;
+            if (Math.abs(anchor - ib.pos) > d) {
+              ib.pos += Math.sign(anchor - ib.pos) * d;
+              ib.dir = anchor > ib.pos ? 'east' : 'west';
+            } else ib.pos = anchor;
+            ib.status = 'positioning';
+            ib.track.push([this.now, ib.pos, 'positioning']);
+          } else {
+            const pSpeed = ibMax * 0.5;
+            let np = ib.dir === 'east' ? ib.pos + pSpeed * dt : ib.pos - pSpeed * dt;
+            if (np >= this.p.totalLength) { np = this.p.totalLength; ib.dir = 'west'; }
+            if (np <= 0) { np = 0; ib.dir = 'east'; }
+            ib.pos = np; ib.status = 'patrolling';
+            ib.track.push([this.now, ib.pos, 'patrolling']);
+          }
+        }
+      }
+    }
+
+    this.now += dt;
+    if (this.now >= this.p.simTime) { this.finished = true; }
+    return !this.finished;
+  }
+
+  runToEnd() { while (this.step()) {} return this.kpi(); }
+
+  /* Аудит стоянок: каждая точка waiting/distress обязана стоять во льду > лимита класса */
+  auditWaits() {
+    let waitPts = 0, stagedPts = 0, violations = 0;
+    for (const s of this.ships) {
+      const lim = SHIP_CLASSES[s.iceClass].iceLimit;
+      for (const [t, p, st] of s.track) {
+        if (st === 'staged') { stagedPts++; continue; }
+        if (st === 'waiting' || st === 'distress') {
+          waitPts++;
+          if (this.iceAt(p, t) <= lim) violations++;
+        }
+      }
+    }
+    return { waitPts, stagedPts, violations };
+  }
+
+  /* --- Итоговые показатели --- */
+  kpi() {
+    const done = this.ships.filter(s => s.arrTime !== null);
+    const started = this.ships.filter(s => s.startTime <= this.p.simTime * 0.8);
+    const avg = (arr, f) => arr.length ? arr.reduce((a, x) => a + f(x), 0) / arr.length : 0;
+    const byClass = {};
+    for (const c of Object.keys(SHIP_CLASSES)) {
+      const cs = this.ships.filter(s => s.iceClass === c);
+      const cd = cs.filter(s => s.arrTime !== null);
+      byClass[c] = {
+        total: cs.length, done: cd.length,
+        avgTransit: avg(cd, s => s.arrTime - s.startTime),
+        avgWait: avg(cd, s => s.totalWait),
+        avgEscort: avg(cd, s => s.escortTime),
+        avgDelay: avg(cd, s => Math.max(0, s.arrTime - s.scheduleTime))
+      };
+    }
+    return {
+      strategy: this.p.strategy, seed: this.p.seed,
+      total: this.ships.length, started: started.length, done: done.length,
+      completion: this.ships.length ? done.length / this.ships.length : 0,
+      distress: this.ships.filter(s => s.status === 'distress').length,
+      avgTransit: avg(done, s => s.arrTime - s.startTime),
+      avgWait: avg(done, s => s.totalWait),
+      avgEscort: avg(done, s => s.escortTime),
+      avgDelay: avg(done, s => Math.max(0, s.arrTime - s.scheduleTime)),
+      onTime: done.length ? done.filter(s => s.arrTime <= s.scheduleTime).length / done.length : 0,
+      byClass,
+      icebreakers: this.icebreakers.map(ib => ({
+        name: ib.name, escorts: ib.escorts, workTime: ib.workTime,
+        utilization: ib.workTime / this.p.simTime
+      }))
+    };
+  }
+}
+
+/* Сравнение стратегий на одном seed */
+function compareStrategies(params, strategyKeys) {
+  const out = [];
+  for (const k of strategyKeys) {
+    const sim = new Simulation(Object.assign({}, params, { strategy: k }));
+    out.push(sim.runToEnd());
+  }
+  return out;
+}
+
+if (typeof module !== 'undefined') module.exports = { Simulation, compareStrategies, STRATEGIES, SHIP_CLASSES, IB_SPEEDS, DEFAULTS, makeRng };
+
+</script>
+<script>
+/* ================= UI-слой (браузер) ================= */
+'use strict';
+
+const ICE_COLORS = ['#eef7fb', '#d9eef6', '#b9e2f0', '#8fd0e6', '#5fb9d8', '#3898bd', '#1f6f93'];
+const IB_COLORS = ['#d62728', '#ff7f0e', '#e6b800', '#c2186b'];
+const $ = id => document.getElementById(id);
+
+let sim = null, running = false, animId = null;
+
+function shipColor(i, n) {
+  const hue = (i * 360 / Math.max(1, n)) % 360;
+  return `hsl(${hue}, ${62 + (i % 3) * 8}%, ${38 + (i % 2) * 10}%)`;
+}
+
+function readParams() {
+  return {
+    seed: parseInt($('pSeed').value) || 64,
+    nShips: Math.min(150, Math.max(1, parseInt($('pShips').value) || 40)),
+    nIcebreakers: Math.min(8, Math.max(0, parseInt($('pIB').value) || 4)),
+    simTime: Math.max(240, parseInt($('pTime').value) || 3600),
+    maxConvoy: Math.min(6, Math.max(1, parseInt($('pConvoy').value) || 3)),
+    maxWait: Math.max(24, parseInt($('pWait').value) || 240),
+    strategy: $('pStrategy').value
+  };
+}
+
+function resetSim() {
+  stopAnim();
+  sim = new Simulation(readParams());
+  drawAll();
+  renderStatus();
+  renderLog();
+  $('btnRun').textContent = '▶ Пуск';
+  setTab(currentTab);
+}
+
+function stopAnim() { running = false; if (animId) cancelAnimationFrame(animId); animId = null; }
+
+function frame() {
+  if (!running) return;
+  const spd = parseInt($('pSpeed').value);
+  for (let i = 0; i < spd && !sim.finished; i++) sim.step();
+  drawAll(); renderStatus(); renderLog();
+  followTime();
+  if (sim.finished) { running = false; $('btnRun').textContent = '▶ Пуск'; renderResults(); setTab('results'); return; }
+  animId = requestAnimationFrame(frame);
+}
+
+/* Автопрокрутка: держим линию текущего времени в видимой зоне */
+function followTime() {
+  if (currentTab !== 'chart' || !$('pFollow').checked) return;
+  const pane = $('pane-chart');
+  const target = Math.max(0, lastTimeCssY - pane.clientHeight * 0.65);
+  pane.scrollTop = target;
+}
+
+/* ---------- Диаграмма время-позиция ---------- */
+let iceBg = null;
+function renderIceBg(W, H) {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const NT = Math.min(900, Math.round(sim.p.simTime / sim.p.dt)); /* полоса фона = шаг симуляции */
+  for (let ti = 0; ti < NT; ti++) {
+    const t = sim.p.simTime * ti / NT;
+    const y = H * ti / NT, h = H / NT + 1;
+    for (const s of sim.sections) {
+      const lvl = sim.iceAt((s.start + s.end) / 2, t);
+      g.fillStyle = ICE_COLORS[lvl];
+      g.globalAlpha = 0.55;
+      g.fillRect(W * s.start / sim.p.totalLength, y, W * (s.end - s.start) / sim.p.totalLength + 1, h);
+    }
+  }
+  g.globalAlpha = 1;
+  return c;
+}
+
+let lastTimeCssY = 0;
+function drawChart() {
+  const cv = $('chart'); const g = cv.getContext('2d');
+  /* Вертикальный масштаб: px на час → канва растёт, панель скроллится */
+  const scale = Math.max(0.1, parseFloat($('pScale').value) || 0.6);
+  const cssH = Math.max(420, Math.round(sim.p.simTime * scale));
+  if (cv.style.height !== cssH + 'px') { cv.style.height = cssH + 'px'; iceBg = null; }
+  const W = cv.width = cv.clientWidth * 2, H = cv.height = cssH * 2;
+  g.clearRect(0, 0, W, H);
+  const padL = 70, padR = 16, padT = 20, padB = 44;
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const X = p => padL + iw * p / sim.p.totalLength;
+  const Y = t => padT + ih * t / sim.p.simTime;
+  lastTimeCssY = (padT + ih * Math.min(sim.now, sim.p.simTime) / sim.p.simTime) / 2;
+
+  if (!iceBg || iceBg.width !== iw || iceBg.height !== ih) iceBg = renderIceBg(iw, ih);
+  g.drawImage(iceBg, padL, padT);
+
+  /* сетка и оси */
+  g.strokeStyle = '#c8d4e4'; g.lineWidth = 1; g.fillStyle = '#5a6b84';
+  g.font = '20px system-ui'; g.textAlign = 'center';
+  for (let m = 0; m <= sim.p.totalLength; m += 500) {
+    g.beginPath(); g.moveTo(X(m), padT); g.lineTo(X(m), padT + ih); g.stroke();
+    g.fillText(m, X(m), H - 14);
+  }
+  const tStep = scale >= 0.45 ? 120 : (scale >= 0.25 ? 240 : 600);
+  g.textAlign = 'right'; g.font = '18px system-ui';
+  for (let t = 0; t <= sim.p.simTime; t += tStep) {
+    g.strokeStyle = (t % 720 === 0) ? '#aebfd6' : '#d8e2ef';
+    g.beginPath(); g.moveTo(padL, Y(t)); g.lineTo(padL + iw, Y(t)); g.stroke();
+    g.fillText(t + 'ч', padL - 8, Y(t) + 6);
+  }
+
+  /* траектории судов */
+  const n = sim.ships.length;
+  const labels = $('pLabels').checked;
+  const labelBox = (x, y, text, color, alignRight) => {
+    g.font = 'bold 17px system-ui';
+    let w = text.length * 9;
+    if (g.measureText) { const m = g.measureText(text); if (m && m.width) w = m.width; }
+    const bx = alignRight ? x - w - 14 : x + 8, by = y - 12;
+    g.fillStyle = 'rgba(255,255,255,0.88)'; g.fillRect(bx, by, w + 10, 24);
+    g.strokeStyle = color; g.lineWidth = 1.6; g.strokeRect(bx, by, w + 10, 24);
+    g.fillStyle = '#26374d'; g.textAlign = 'left'; g.fillText(text, bx + 5, by + 17);
+  };
+  for (const s of sim.ships) {
+    if (!s.track.length) continue;
+    const col = shipColor(s.id, n);
+    g.strokeStyle = col; g.lineWidth = 2.4; g.globalAlpha = 0.85;
+    g.beginPath();
+    let started = false;
+    for (const [t, p] of s.track) {
+      if (!started) { g.moveTo(X(p), Y(t)); started = true; } else g.lineTo(X(p), Y(t));
+    }
+    g.stroke();
+    /* маркеры ожидания/бедствия */
+    for (let i = 0; i < s.track.length; i += 4) {
+      const [t, p, st] = s.track[i];
+      if (st === 'waiting') { g.fillStyle = '#f5a623'; g.fillRect(X(p) - 2, Y(t) - 2, 4, 4); }
+      if (st === 'staged') { g.fillStyle = '#2b6cb0'; g.fillRect(X(p) - 2, Y(t) - 2, 4, 4); }
+      if (st === 'distress') { g.fillStyle = '#d0021b'; g.fillRect(X(p) - 3, Y(t) - 3, 6, 6); }
+    }
+    /* подписи: имя+класс у старта, имя+транзит у финиша */
+    if (labels) {
+      g.globalAlpha = 1;
+      const [t0, p0] = s.track[0];
+      labelBox(X(p0), Y(t0), `${s.name} ${s.iceClass}`, col, s.dir === 'west');
+      const last = s.track[s.track.length - 1];
+      if (s.arrTime !== null) {
+        labelBox(X(last[1]), Y(last[0]) + 14, `${s.name} · ${(s.arrTime - s.startTime).toFixed(0)} ч`, col, s.dir === 'east');
+      } else if (s.status === 'staged') {
+        labelBox(X(last[1]), Y(last[0]) + 14, `${s.name} на кромке`, '#2b6cb0', s.dir === 'west');
+      } else if (['waiting', 'distress'].includes(s.status)) {
+        const iceHere = sim.iceAt(last[1], last[0]);
+        const lim = SHIP_CLASSES[s.iceClass].iceLimit;
+        labelBox(X(last[1]), Y(last[0]) + 14, `${s.name} ждёт: лёд ${iceHere} > ${s.iceClass}(${lim})`, s.status === 'distress' ? '#d0021b' : '#f5a623', s.dir === 'west');
+      }
+      g.globalAlpha = 0.85;
+    }
+  }
+  g.globalAlpha = 1;
+
+  /* ледоколы: белая подложка + жирный цветной пунктир + подписи вдоль трека */
+  sim.icebreakers.forEach((ib, i) => {
+    if (!ib.track.length) return;
+    const col = IB_COLORS[i % IB_COLORS.length];
+    const path = () => {
+      g.beginPath(); let st = false;
+      for (const [t, p] of ib.track) { if (!st) { g.moveTo(X(p), Y(t)); st = true; } else g.lineTo(X(p), Y(t)); }
+      g.stroke();
+    };
+    g.setLineDash([]);
+    g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 9; path();
+    g.strokeStyle = col; g.lineWidth = 5; g.setLineDash([14, 8]); path();
+    g.setLineDash([]);
+    /* подписи имени каждые ~600 ч + в начале */
+    const stepPts = Math.max(1, Math.floor(600 / sim.p.dt));
+    g.font = 'bold 18px system-ui'; g.textAlign = 'center';
+    for (let k = 0; k < ib.track.length; k += stepPts) {
+      const [t, p] = ib.track[k];
+      const tx = X(p), ty = Y(t);
+      g.fillStyle = col; g.fillRect(tx - 26, ty - 12, 52, 24);
+      g.fillStyle = '#fff'; g.fillText(ib.name, tx, ty + 6);
+    }
+  });
+
+  /* легенда */
+  g.fillStyle = 'rgba(255,255,255,0.92)'; g.fillRect(padL + 8, padT + 6, 560, 34);
+  g.strokeStyle = '#c8d4e4'; g.lineWidth = 1; g.strokeRect(padL + 8, padT + 6, 560, 34);
+  g.font = '17px system-ui'; g.textAlign = 'left'; g.fillStyle = '#33475e';
+  g.fillText('— суда    - - ледоколы    ▪ жёлт: ожидание    ▪ синее: на кромке    ▪ красн: бедствие', padL + 20, padT + 28);
+
+  /* линия текущего времени */
+  g.strokeStyle = '#1F3864'; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(padL, Y(Math.min(sim.now, sim.p.simTime))); g.lineTo(padL + iw, Y(Math.min(sim.now, sim.p.simTime))); g.stroke();
+}
+
+/* ---------- Текущая трасса ---------- */
+function drawRoute() {
+  const cv = $('route'); const g = cv.getContext('2d');
+  const W = cv.width = cv.clientWidth * 2, H = cv.height = cv.clientHeight * 2;
+  g.clearRect(0, 0, W, H);
+  const padL = 40, padR = 40;
+  const iw = W - padL - padR;
+  const X = p => padL + iw * p / sim.p.totalLength;
+  const laneY = H * 0.42;
+
+  /* лёд сейчас */
+  for (const s of sim.sections) {
+    const lvl = sim.iceAt((s.start + s.end) / 2, sim.now);
+    g.fillStyle = ICE_COLORS[lvl];
+    g.fillRect(X(s.start), laneY - 60, X(s.end) - X(s.start) + 1, 120);
+    g.fillStyle = '#33475e'; g.font = '18px system-ui'; g.textAlign = 'center';
+    g.fillText(lvl, (X(s.start) + X(s.end)) / 2, laneY + 90);
+  }
+  g.fillStyle = '#5a6b84'; g.font = '19px system-ui';
+  g.textAlign = 'left'; g.fillText('Сабетта (0)', padL, laneY - 80);
+  g.textAlign = 'right'; g.fillText('Восток (' + sim.p.totalLength + ')', W - padR, laneY - 80);
+
+  /* суда */
+  const n = sim.ships.length;
+  const showNames = n <= 60;
+  for (const s of sim.ships) {
+    if (['pending', 'arrived'].includes(s.status)) continue;
+    const y = laneY + (s.dir === 'east' ? -22 : 22);
+    g.fillStyle = s.status === 'distress' ? '#d0021b' : (s.status === 'waiting' ? '#f5a623' : shipColor(s.id, n));
+    g.beginPath();
+    const dx = s.dir === 'east' ? 9 : -9;
+    g.moveTo(X(s.pos) + dx, y); g.lineTo(X(s.pos) - dx, y - 7); g.lineTo(X(s.pos) - dx, y + 7); g.closePath(); g.fill();
+    if (s.status === 'escorted') { g.strokeStyle = '#1F3864'; g.lineWidth = 2; g.stroke(); }
+    if (showNames) {
+      g.fillStyle = '#33475e'; g.font = '15px system-ui'; g.textAlign = 'center';
+      g.fillText(s.name, X(s.pos), y + (s.dir === 'east' ? -13 : 22));
+    }
+  }
+  /* ледоколы */
+  sim.icebreakers.forEach((ib, i) => {
+    g.fillStyle = IB_COLORS[i % IB_COLORS.length];
+    g.fillRect(X(ib.pos) - 8, laneY - 9, 16, 18);
+    g.fillStyle = '#33475e'; g.font = '17px system-ui'; g.textAlign = 'center';
+    g.fillText(ib.name + (ib.convoy.length ? ' 🚢' + ib.convoy.length : ''), X(ib.pos), laneY - 18);
+  });
+}
+
+/* ---------- Таблица судов ---------- */
+function renderShips() {
+  const rows = sim.ships.map(s => {
+    const st = { pending: 'ждёт выхода', sailing: 'идёт', waiting: 'ожидает', staged: 'на кромке', distress: 'бедствие', escorted: 'в караване', arrived: 'прибыло' }[s.status];
+    const delay = s.arrTime !== null ? Math.max(0, s.arrTime - s.scheduleTime) : null;
+    return `<tr class="st-${s.status}">
+      <td>${s.name}</td><td>${s.iceClass}</td><td>${s.dir === 'east' ? '→' : '←'}</td>
+      <td>${s.pos.toFixed(0)}</td><td>${st}</td>
+      <td>${s.startTime.toFixed(0)}</td><td>${s.scheduleTime.toFixed(0)}</td>
+      <td>${s.arrTime !== null ? s.arrTime.toFixed(0) : '—'}</td>
+      <td>${s.totalWait.toFixed(0)}</td><td>${s.escortTime.toFixed(0)}</td>
+      <td>${delay !== null ? delay.toFixed(0) : '—'}</td></tr>`;
+  }).join('');
+  $('shipsTable').innerHTML = `<table><thead><tr>
+    <th>Судно</th><th>Класс</th><th></th><th>Позиция</th><th>Статус</th>
+    <th>Старт, ч</th><th>План, ч</th><th>Прибытие, ч</th><th>Простой, ч</th><th>Проводка, ч</th><th>Опоздание, ч</th>
+  </tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+/* ---------- Итоги ---------- */
+function kpiCard(label, value, sub) {
+  return `<div class="kpi"><div class="v">${value}</div><div class="l">${label}</div>${sub ? `<div class="s">${sub}</div>` : ''}</div>`;
+}
+function renderResults() {
+  const k = sim.kpi();
+  const audit = sim.auditWaits();
+  let html = `<p class="hint">Аудит стоянок: ${audit.waitPts} точек вынужденного ожидания, <b>нарушений (стоянка в проходимом льду): ${audit.violations}</b>` +
+    (audit.stagedPts ? ` · добровольных стоянок на кромке (замысел staging): ${audit.stagedPts}` : '') + `.</p>`;
+  html += '<div class="kpirow">';
+  html += kpiCard('завершили рейс', `${k.done}/${k.total}`, (k.completion * 100).toFixed(0) + '%');
+  html += kpiCard('в бедствии', k.distress, k.distress ? '⚠' : 'чисто');
+  html += kpiCard('средний транзит', k.avgTransit.toFixed(0) + ' ч', 'план ' + sim.p.estTransit + ' ч');
+  html += kpiCard('средний простой', k.avgWait.toFixed(0) + ' ч', '');
+  html += kpiCard('среднее опоздание', k.avgDelay.toFixed(0) + ' ч', 'вовремя: ' + (k.onTime * 100).toFixed(0) + '%');
+  html += kpiCard('время под проводкой', k.avgEscort.toFixed(0) + ' ч', 'в среднем на судно');
+  html += '</div>';
+
+  html += '<h3>По ледовым классам</h3><table><thead><tr><th>Класс</th><th>Завершено</th><th>Ср. транзит, ч</th><th>Ср. простой, ч</th><th>Ср. проводка, ч</th><th>Ср. опоздание, ч</th></tr></thead><tbody>';
+  for (const [c, b] of Object.entries(k.byClass)) {
+    if (!b.total) continue;
+    html += `<tr><td>${c}</td><td>${b.done}/${b.total}</td><td>${b.avgTransit.toFixed(0)}</td><td>${b.avgWait.toFixed(0)}</td><td>${b.avgEscort.toFixed(0)}</td><td>${b.avgDelay.toFixed(0)}</td></tr>`;
+  }
+  html += '</tbody></table>';
+
+  html += '<h3>Ледоколы</h3><table><thead><tr><th>Ледокол</th><th>Проведено судов</th><th>Время работы, ч</th><th>Утилизация</th></tr></thead><tbody>';
+  for (const ib of k.icebreakers) {
+    html += `<tr><td>${ib.name}</td><td>${ib.escorts}</td><td>${ib.workTime.toFixed(0)}</td><td>${(ib.utilization * 100).toFixed(0)}%</td></tr>`;
+  }
+  html += '</tbody></table>';
+  $('resultsPane').innerHTML = html;
+}
+
+/* ---------- Сравнение стратегий ---------- */
+function runCompare() {
+  const params = readParams();
+  const keys = Object.keys(STRATEGIES);
+  const res = compareStrategies(params, keys);
+  const best = { done: Math.max(...res.map(r => r.done)), delay: Math.min(...res.map(r => r.avgDelay)) };
+  let html = `<p class="hint">Один и тот же мир (seed ${params.seed}, ${params.nShips} судов, ${params.nIcebreakers} ЛК) прогнан ${keys.length} стратегиями. Зелёным — лучшие значения.</p>`;
+  html += '<table><thead><tr><th>Стратегия</th><th>Завершено</th><th>Бедствия</th><th>Ср. транзит, ч</th><th>Ср. простой, ч</th><th>Ср. опоздание, ч</th><th>Вовремя</th><th>Утил. ЛК</th></tr></thead><tbody>';
+  for (const r of res) {
+    const util = r.icebreakers.length ? r.icebreakers.reduce((a, ib) => a + ib.utilization, 0) / r.icebreakers.length : 0;
+    html += `<tr>
+      <td>${STRATEGIES[r.strategy].name}</td>
+      <td class="${r.done === best.done ? 'best' : ''}">${r.done}/${r.total}</td>
+      <td class="${r.distress === 0 ? 'best' : 'bad'}">${r.distress}</td>
+      <td>${r.avgTransit.toFixed(0)}</td>
+      <td>${r.avgWait.toFixed(0)}</td>
+      <td class="${Math.abs(r.avgDelay - best.delay) < 1 ? 'best' : ''}">${r.avgDelay.toFixed(0)}</td>
+      <td>${(r.onTime * 100).toFixed(0)}%</td>
+      <td>${(util * 100).toFixed(0)}%</td></tr>`;
+  }
+  html += '</tbody></table>';
+  $('comparePane').innerHTML = html;
+  setTab('compare');
+}
+
+/* ---------- Статус и лог ---------- */
+function renderStatus() {
+  const act = sim.ships.filter(s => ['sailing', 'waiting', 'escorted'].includes(s.status)).length;
+  const done = sim.ships.filter(s => s.status === 'arrived').length;
+  const dis = sim.ships.filter(s => s.status === 'distress').length;
+  $('statusBar').innerHTML =
+    `<b>t = ${sim.now.toFixed(0)} ч</b> из ${sim.p.simTime} · активных: ${act} · прибыло: ${done}/${sim.ships.length} · ` +
+    (dis ? `<span class="bad">бедствий: ${dis}</span>` : 'бедствий: 0') +
+    ` · стратегия: ${STRATEGIES[sim.p.strategy].name}`;
+}
+function renderLog() {
+  $('log').innerHTML = sim.events.slice(-14).map(e => `<div><span>${e.t.toFixed(0)} ч</span> ${e.msg}</div>`).join('');
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+/* ---------- Вкладки и общая отрисовка ---------- */
+let currentTab = 'chart';
+function setTab(name) {
+  currentTab = name;
+  for (const t of ['chart', 'route', 'ships', 'results', 'compare']) {
+    $('tab-' + t).classList.toggle('active', t === name);
+    $('pane-' + t).style.display = t === name ? '' : 'none';
+  }
+  drawAll();
+}
+function drawAll() {
+  if (!sim) return;
+  if (currentTab === 'chart') drawChart();
+  if (currentTab === 'route') drawRoute();
+  if (currentTab === 'ships') renderShips();
+  if (currentTab === 'results') renderResults();
+}
+
+/* ---------- Инициализация ---------- */
+window.addEventListener('load', () => {
+  const sel = $('pStrategy');
+  for (const [k, v] of Object.entries(STRATEGIES)) {
+    const o = document.createElement('option'); o.value = k; o.textContent = v.name;
+    if (k === 'smart') o.selected = true;
+    sel.appendChild(o);
+  }
+  $('btnRun').onclick = () => {
+    if (sim.finished) resetSim();
+    running = !running;
+    $('btnRun').textContent = running ? '⏸ Пауза' : '▶ Пуск';
+    if (running) frame();
+  };
+  $('btnStep').onclick = () => { stopAnim(); $('btnRun').textContent = '▶ Пуск'; sim.step(); drawAll(); renderStatus(); renderLog(); };
+  $('btnFast').onclick = () => { stopAnim(); sim.runToEnd(); drawAll(); renderStatus(); renderLog(); renderResults(); setTab('results'); $('btnRun').textContent = '▶ Пуск'; };
+  $('btnReset').onclick = resetSim;
+  $('btnCompare').onclick = runCompare;
+  for (const t of ['chart', 'route', 'ships', 'results', 'compare']) $('tab-' + t).onclick = () => setTab(t);
+  for (const id of ['pSeed', 'pShips', 'pIB', 'pTime', 'pConvoy', 'pWait', 'pStrategy']) $(id).onchange = resetSim;
+  $('pScale').onchange = () => { iceBg = null; drawAll(); };
+  $('pLabels').onchange = drawAll;
+  /* ручной скролл колесом отключает слежение */
+  $('pane-chart').addEventListener('wheel', () => { $('pFollow').checked = false; });
+  window.addEventListener('resize', drawAll);
+  /* hover-инспектор льда: позиция · час · уровень в этой точке */
+  const tip = document.createElement('div');
+  tip.style.cssText = 'position:fixed;pointer-events:none;background:#1F3864;color:#fff;padding:4px 8px;border-radius:6px;font-size:12px;z-index:99;display:none;';
+  document.body.appendChild(tip);
+  $('chart').addEventListener('mousemove', ev => {
+    if (!sim) return;
+    const r = $('chart').getBoundingClientRect();
+    const cssW = r.width, cssH = parseFloat($('chart').style.height) || r.height;
+    const padL = 35, padR = 8, padT = 10, padB = 22; /* css-пиксели = device/2 */
+    const pos = (ev.clientX - r.left - padL) / (cssW - padL - padR) * sim.p.totalLength;
+    const t = (ev.clientY - r.top - padT) / (cssH - padT - padB) * sim.p.simTime;
+    if (pos < 0 || pos > sim.p.totalLength || t < 0 || t > sim.p.simTime) { tip.style.display = 'none'; return; }
+    const ice = sim.iceAt(pos, t);
+    tip.textContent = `поз. ${pos.toFixed(0)} миль · ${t.toFixed(0)} ч · лёд ${ice} (A7≤5, A4≤3, I2≤2)`;
+    tip.style.left = (ev.clientX + 14) + 'px'; tip.style.top = (ev.clientY + 12) + 'px';
+    tip.style.display = 'block';
+  });
+  $('chart').addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  resetSim();
+});
+
+</script>
+</body>
+</html>

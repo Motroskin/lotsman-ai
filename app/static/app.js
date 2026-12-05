@@ -893,7 +893,7 @@ const REL_HINT = { supports: "Улика говорит в пользу верс
 const REL_ORDER = ["supports", "contradicts", "causes", "involves", "related"];
 const RELIAB = { high: "Надёжно", medium: "Проверить", low: "Слух" };
 const SCEN_EXAMPLES = [
-  "Уйдёт ли иностранный судовладелец с ледовым СПГ-флотом из российских проектов в 2027 году и что будет с вывозом?",
+  "Уйдёт ли Dynagas из российских СПГ-проектов на американские и что будет с вывозом?",
   "Что будет с вывозом СПГ из Арктики, если Евросоюз запретит перевалку в своих портах раньше срока?",
   "Хватит ли ледокольного флота на круглогодичную навигацию по Севморпути к 2030 году?",
   "Как изменятся ставки фрахта газовозов, если Ормузский пролив закроют на месяц?",
@@ -909,7 +909,7 @@ async function viewScenList() {
   const imp = h("input", { type: "file", accept: ".canvas,application/json", style: "display:none", onchange: async e => {
     const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append("file", f);
     try { const r = await api("/api/boards/import", { method: "POST", body: fd }); toast("Доска загружена из Obsidian"); go("#/scen/" + r.id); } catch (x) { toast(x.message, true); } } });
-  const grid = h("div", { class: "sc-grid" }, h("p", { class: "note" }, "Загружаю…"));
+  const grid = h("div", { class: "sc-grid" }, h("p", { class: "note" }, "Загружаю…")), exBox = h("div", { class: "sc-exbox" });
   $main.replaceChildren(h("div", { class: "npage sc-page" },
     h("header", { class: "sc-hero" }, h("div", { class: "sc-hero-in" },
       h("h2", {}, "Сценарное моделирование"),
@@ -917,8 +917,17 @@ async function viewScenList() {
       h("div", { class: "sc-ask" }, q, h("button", { class: "btn", onclick: start }, "Начать расследование")),
       h("div", { class: "sc-ex" }, ...SCEN_EXAMPLES.map(t => h("button", { onclick: () => { q.value = t; autoGrow.call(q); q.focus(); } }, t))))),
     h("div", { class: "nwrap" },
+      exBox,
       h("div", { class: "sc-listhead" }, h("h3", {}, "Мои расследования"), h("button", { class: "btn ghost small", onclick: () => imp.click() }, "Загрузить из Obsidian"), imp),
       grid)));
+  api("/api/boards/examples").then(ex => exBox.replaceChildren(...(ex.length ? [h("div", { class: "sc-listhead" }, h("h3", {}, "Пример расследования")),
+    h("div", { class: "sc-exgrid" }, ...ex.map(e => h("button", { class: "sc-excard", onclick: async () => {
+      try { const r = await api("/api/boards/examples/" + e.slug, { method: "POST" }); go("#/scen/" + r.id); } catch (x) { toast(x.message, true); } } },
+      h("div", { class: "sc-ex-board", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i"), h("i")),
+      h("div", { class: "sc-ex-txt" }, h("b", {}, e.title), h("p", {}, e.question), h("p", { class: "sc-ex-about" }, e.about),
+        h("div", { class: "sc-stats" }, ...[["evidence", "улик"], ["actor", "участников"], ["hypothesis", "версий"], ["indicator", "индикаторов"]].map(([k, l]) => h("span", { class: "k-" + k }, h("i", {}), `${e.counts[k] || 0} ${l}`)), h("span", {}, `${e.links} нитей`)),
+        h("span", { class: "btn small" }, "Открыть копию примера"))))),
+    h("p", { class: "note" }, "Пример откроется как ваша копия: двигайте карточки, спорьте с выводами, просите аналитика пересчитать.")] : []))).catch(() => {});
   try {
     const rows = await api("/api/boards");
     grid.replaceChildren(...(rows.length ? rows.map(b => h("a", { class: "sc-card", href: "#/scen/" + b.id },
@@ -982,7 +991,8 @@ async function viewBoard(id) {
       const sh = document.createElementNS(ns, "path"); sh.setAttribute("d", cv.d); sh.setAttribute("class", "shadow");
       const p = document.createElementNS(ns, "path"); p.setAttribute("d", cv.d); p.setAttribute("class", "yarn r-" + l.relation);
       paths.push(sh, p);
-      labels.push(h("button", { class: "tag r-" + l.relation, style: `left:${cv.lx}px;top:${cv.ly}px`, onclick: e => { e.stopPropagation(); linkMenu(l, e.currentTarget); }, onpointerdown: e => e.stopPropagation() }, l.label || REL_RU[l.relation]));
+      labels.push(h("button", { class: "tag r-" + l.relation + (l.label ? "" : " dot"), style: `left:${cv.lx}px;top:${cv.ly}px`, title: REL_RU[l.relation] + " — изменить нить", "aria-label": REL_RU[l.relation],
+        onclick: e => { e.stopPropagation(); linkMenu(l, e.currentTarget); }, onpointerdown: e => e.stopPropagation() }, l.label || ""));
     }
     svg.replaceChildren(...paths); tags.replaceChildren(...labels);
   }
@@ -1058,7 +1068,7 @@ async function viewBoard(id) {
     view.k = Math.min(1.1, Math.max(minK, Math.min((W - pad * 2) / (x1 - x0 || 1), (H - pad * 2 - 50) / (y1 - y0 || 1))));
     view.x = (W - (x1 - x0) * view.k) / 2 - x0 * view.k; view.y = 60 + (H - 50 - (y1 - y0) * view.k) / 2 - y0 * view.k;
     const q = data.cards.find(c => c.kind === "question");
-    if (q && view.k === minK && minK > 0.2) { view.x = W / 2 - (q.x + (q.w || 340) / 2) * view.k; view.y = H / 2 + 20 - (q.y + 60) * view.k; }
+    if (q && view.k === minK && minK > 0.2) { view.x = W / 2 - (q.x + (q.w || 340) / 2) * view.k; view.y = 110 - q.y * view.k; }
     applyView();
   }
   const zoomBy = f => { const W = area.clientWidth / 2, H = area.clientHeight / 2, k = Math.min(1.8, Math.max(0.15, view.k * f)); view.x = W - (W - view.x) * k / view.k; view.y = H - (H - view.y) * k / view.k; view.k = k; applyView(); };
