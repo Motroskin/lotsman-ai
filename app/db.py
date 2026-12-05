@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS ais (
   name TEXT, shiptype INTEGER, dest TEXT,
   lat REAL, lon REAL, sog REAL, cog REAL, ts REAL
 );
+CREATE TABLE IF NOT EXISTS ais_track (
+  mmsi INTEGER NOT NULL, ts REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, sog REAL
+);
+CREATE INDEX IF NOT EXISTS ais_track_m ON ais_track(mmsi, ts);
 CREATE TABLE IF NOT EXISTS kb_files (
   id INTEGER PRIMARY KEY,
   filename TEXT NOT NULL,
@@ -129,7 +133,9 @@ def conn() -> sqlite3.Connection:
 
 def init():
     conn().executescript(SCHEMA)
-    for sql in ("ALTER TABLE uploads ADD COLUMN local_path TEXT",):
+    for sql in ("ALTER TABLE uploads ADD COLUMN local_path TEXT",
+                "ALTER TABLE ais ADD COLUMN draught REAL", "ALTER TABLE ais ADD COLUMN eta TEXT",
+                "ALTER TABLE ais ADD COLUMN imo INTEGER", "ALTER TABLE ais ADD COLUMN src TEXT"):
         try:
             conn().execute(sql)
         except sqlite3.OperationalError:

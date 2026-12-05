@@ -244,9 +244,45 @@ details.think div{white-space:pre-wrap;border-left:2px solid var(--line);padding
 /* ---------- карта ---------- */
 .mapwrap{position:relative;flex:1;min-height:0}
 #worldmap{position:absolute;inset:0}
-.mappanel{position:absolute;z-index:500;top:16px;left:16px;width:330px;max-height:calc(100% - 32px);overflow:auto;
+.mapsearch{position:absolute;z-index:600;top:16px;left:16px;width:330px}
+.mapsearch .inp{background:rgba(17,37,56,.97);border-color:var(--bridge-line);color:#fff;padding:10px 12px}
+.mapsearch .inp::placeholder{color:var(--on-dark-2)}
+.sres{margin-top:6px;background:rgba(17,37,56,.98);border:1px solid var(--bridge-line);border-radius:var(--r-m);padding:4px;max-height:360px;overflow:auto}
+.sres button{display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;background:none;border:0;color:var(--on-dark);padding:8px 10px;border-radius:var(--r-s);cursor:pointer}
+.sres button:hover{background:var(--bridge-line)}
+.sres small{display:block;color:var(--on-dark-2);font-size:12.5px}
+.sres .sw{margin-top:6px}
+.sres .note{color:var(--on-dark-2);padding:6px 10px;margin:0}
+.mappanel{position:absolute;z-index:500;top:70px;left:16px;width:330px;max-height:calc(100% - 120px);overflow:auto;
   background:rgba(17,37,56,.96);color:var(--on-dark);border:1px solid var(--bridge-line);border-radius:var(--r-m);padding:18px}
 .mappanel h3{font-size:22px;color:#fff;margin-bottom:4px}
+.mappanel{padding-top:6px}
+.utabs.dark{border-bottom-color:var(--bridge-line);gap:20px}
+.utabs.dark button{color:var(--on-dark-2)}
+.utabs.dark button:hover,.utabs.dark button.on{color:#fff}
+.pbody h4:first-child{margin-top:14px}
+.seg{display:flex;background:#0C1E30;border:1px solid var(--bridge-line);border-radius:var(--r-s);padding:2px}
+.seg button{flex:1;background:none;border:0;color:var(--on-dark-2);padding:6px;border-radius:4px;cursor:pointer;font-size:14px}
+.seg button.on{background:var(--bridge-line);color:#fff}
+.srcs div{display:flex;gap:8px;align-items:center;font-size:14px;margin:4px 0}
+.icebox{margin:4px 0 10px 18px}
+.icebox .inp{padding:6px 8px;font-size:14px}
+.vcard{position:absolute;z-index:600;top:16px;right:16px;width:340px;max-height:calc(100% - 100px);overflow:auto;
+  background:rgba(17,37,56,.97);color:var(--on-dark);border:1px solid var(--bridge-line);border-radius:var(--r-m);padding:16px 18px}
+.vcard .vhead{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}
+.vcard h3{font-size:21px;color:#fff;letter-spacing:-.02em}
+.vcard .vhead p{margin:4px 0 0;color:var(--on-dark-2);font-size:13.5px}
+.vcard .iconbtn{color:var(--on-dark-2)}
+.vcard .iconbtn:hover{background:var(--bridge-line);color:#fff}
+.vgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+.vgrid div{background:#0C1E30;border-radius:var(--r-s);padding:8px 10px}
+.vgrid .wide{grid-column:1/-1}
+.vgrid small{display:block;color:var(--on-dark-2);font-size:12.5px}
+.vgrid b{font-weight:600;color:#fff;font-size:15px;word-break:break-word}
+.vcard .note{color:var(--on-dark-2)}
+.mapcount{position:absolute;z-index:500;left:16px;bottom:22px;background:rgba(17,37,56,.92);color:var(--on-dark-2);border:1px solid var(--bridge-line);border-radius:20px;padding:5px 12px;font-size:13px}
+.vmark{background:none;border:0}
+.vmark svg{display:block;transition:transform .2s}
 .mappanel h4{font-size:15px;font-weight:600;color:#fff;margin:20px 0 8px}
 .mappanel label.check{display:flex;gap:9px;align-items:center;font-size:14.5px;margin:6px 0;cursor:pointer}
 .mappanel label.check input{accent-color:var(--amber)}
@@ -315,5 +351,7 @@ table.list input{width:84px;padding:5px 7px;border:1px solid var(--line-2);borde
   .wrap{padding:24px 16px 48px}
   .hero .inner{padding:40px 16px 36px}
   .msgs,.composer{padding-left:12px;padding-right:12px}
-  .mappanel{width:auto;right:12px;left:12px;top:12px;max-height:45%}
+  .mapsearch{left:12px;right:12px;width:auto;top:12px}
+  .mappanel{width:auto;right:12px;left:12px;top:62px;max-height:40%}
+  .vcard{left:12px;right:12px;width:auto;top:auto;bottom:12px;max-height:50%}
 }

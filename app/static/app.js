@@ -559,73 +559,161 @@ async function viewTools() {
 /* ---------- карта ---------- */
 let worldMap = null, aisTimer = null;
 const AVOID = [["suez", "Суэц"], ["panama", "Панама"], ["babalmandab", "Баб-эль-Мандеб"], ["malacca", "Малакка"], ["ormuz", "Ормуз"], ["south_africa", "мыс Доброй Надежды"]];
+const VCOL = { gas: "#E9A23B", cargo: "#7DB8EA" };
+const vkind = t => t >= 80 && t <= 89 ? "gas" : "cargo";
+const vkindLabel = t => t >= 80 && t <= 89 ? "Танкер или газовоз" : "Грузовое судно";
+const SRC_NAME = { digitraffic: "Digitraffic (Финляндия)", kystverket: "Kystverket (Норвегия)", aisstream: "aisstream.io" };
+const escH = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function ago(ts) { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? "только что" : m < 60 ? `${m} мин назад` : m < 1440 ? `${Math.floor(m / 60)} ч ${m % 60} мин назад` : fmtWhen(ts); }
+function vIcon(v, sel) {
+  const col = VCOL[vkind(v.shiptype)], moving = (v.sog || 0) >= 0.8 && v.cog != null && v.cog < 360;
+  const ring = sel ? "stroke:#fff;stroke-width:2" : "stroke:#0A1A2A;stroke-width:1";
+  const html = moving
+    ? `<svg width="14" height="18" viewBox="0 0 14 18" style="transform:rotate(${v.cog}deg)"><path d="M7 1 13 17 7 13 1 17Z" style="fill:${col};${ring}"/></svg>`
+    : `<svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="3.6" style="fill:${col};${ring}"/></svg>`;
+  return L.divIcon({ className: "vmark", html, iconSize: moving ? [14, 18] : [10, 10], iconAnchor: moving ? [7, 9] : [5, 5] });
+}
 async function viewMap() {
-  const panel = h("div", { class: "mappanel" });
-  $main.replaceChildren(h("div", { class: "mapwrap" }, h("div", { id: "worldmap" }), panel));
+  const panel = h("aside", { class: "mappanel" }), card = h("aside", { class: "vcard", hidden: true });
+  const count = h("div", { class: "mapcount" }), sres = h("div", { class: "sres", hidden: true });
+  const sinp = h("input", { class: "inp", type: "search", placeholder: "Найти судно, MMSI, порт назначения или терминал", "aria-label": "Поиск на карте" });
+  $main.replaceChildren(h("div", { class: "mapwrap" }, h("div", { id: "worldmap" }), h("div", { class: "mapsearch" }, sinp, sres), panel, card, count));
   if (!window.L) { await new Promise(r => setTimeout(r, 300)); if (!window.L) { panel.textContent = "Не загрузилась библиотека карты."; return; } }
-  worldMap = L.map("worldmap", { worldCopyJump: true, preferCanvas: true, zoomControl: false, minZoom: 2, maxZoom: 13 }).setView([30, 30], 3);
-  L.control.zoom({ position: "topright", zoomInTitle: "Приблизить", zoomOutTitle: "Отдалить" }).addTo(worldMap);
+  worldMap = L.map("worldmap", { worldCopyJump: true, zoomControl: false, minZoom: 2, maxZoom: 13 }).setView([55, 25], 3);
+  L.control.zoom({ position: "bottomright", zoomInTitle: "Приблизить", zoomOutTitle: "Отдалить" }).addTo(worldMap);
   await chartBase(worldMap);
-  const detail = osmDetail();
   const [terminals, chokes] = await Promise.all([fetch("/static/geo/terminals.json").then(r => r.json()), fetch("/static/geo/chokepoints.json").then(r => r.json())]);
-  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const termMarker = t => t.kind === "export"
+    ? L.circleMarker([t.lat, t.lon], { radius: 6, color: "#E9A23B", weight: 2, fillColor: "#E9A23B", fillOpacity: .85 }).bindPopup(`<b>${escH(t.name)}</b><br>${escH(t.country)} — экспорт СПГ<br><span style="color:#8ea7bf">Координаты ориентировочные</span>`)
+    : L.circleMarker([t.lat, t.lon], { radius: 5, color: "#7FB3E0", weight: 2, fillColor: "#0A1A2A", fillOpacity: 1 }).bindPopup(`<b>${escH(t.name)}</b><br>${escH(t.country)} — приём / регазификация<br><span style="color:#8ea7bf">Координаты ориентировочные</span>`);
+  const tmarks = new Map(terminals.map(t => [t.name, termMarker(t)]));
+  const iceDay = d => { const x = new Date(Date.now() - d * 86400000); return x.toISOString().slice(0, 10); };
+  const ice = L.tileLayer("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GHRSST_L4_MUR_Sea_Ice_Concentration/default/{time}/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png",
+    { time: iceDay(1), maxNativeZoom: 7, maxZoom: 13, opacity: .8, attribution: "Лёд: NASA GIBS, GHRSST MUR" });
   const layers = {
-    export: L.layerGroup(terminals.filter(t => t.kind === "export").map(t => L.circleMarker([t.lat, t.lon], { radius: 6, color: "#E8A33D", weight: 2, fillColor: "#E8A33D", fillOpacity: .85 })
-      .bindPopup(`<b>${esc(t.name)}</b><br>${esc(t.country)} — экспорт СПГ<br><span style="color:#8ea7bf">Координаты ориентировочные</span>`))),
-    import: L.layerGroup(terminals.filter(t => t.kind === "import").map(t => L.circleMarker([t.lat, t.lon], { radius: 5, color: "#7FB3E0", weight: 2, fillColor: "#0B1D2E", fillOpacity: 1 })
-      .bindPopup(`<b>${esc(t.name)}</b><br>${esc(t.country)} — приём / регазификация<br><span style="color:#8ea7bf">Координаты ориентировочные</span>`))),
-    chokes: L.layerGroup(chokes.map(c => L.circleMarker([c.lat, c.lon], { radius: 9, color: "#CF4A3F", weight: 2, fillOpacity: 0, dashArray: "3 3" })
-      .bindPopup(`<b>${esc(c.name)}</b><br>${esc(c.note)}`))),
-    ais: L.layerGroup(),
-    detail,
+    export: L.layerGroup(terminals.filter(t => t.kind === "export").map(t => tmarks.get(t.name))),
+    import: L.layerGroup(terminals.filter(t => t.kind === "import").map(t => tmarks.get(t.name))),
+    chokes: L.layerGroup(chokes.map(c => L.circleMarker([c.lat, c.lon], { radius: 9, color: "#C8473D", weight: 2, fillOpacity: 0, dashArray: "3 3" }).bindPopup(`<b>${escH(c.name)}</b><br>${escH(c.note)}`))),
+    ais: L.layerGroup(), ice, detail: osmDetail(),
   };
-  ["export", "import", "chokes"].forEach(k => layers[k].addTo(worldMap));
-  const routeLayer = L.layerGroup().addTo(worldMap);
+  ["export", "import", "chokes", "ais"].forEach(k => layers[k].addTo(worldMap));
+  const trackLayer = L.layerGroup().addTo(worldMap), routeLayer = L.layerGroup().addTo(worldMap);
+
+  /* --- суда --- */
+  const F = { gas: true, cargo: true, state: "all", vmin: 0, vmax: 30 };
+  let V = [], sel = null, aisInfo = null;
+  const pass = v => F[vkind(v.shiptype)] && (F.state === "all" || (F.state === "moving") === ((v.sog || 0) >= 0.8)) && (v.sog || 0) >= F.vmin && (v.sog || 0) <= F.vmax;
+  function paintVessels() {
+    layers.ais.clearLayers();
+    const shown = V.filter(pass);
+    shown.forEach(v => L.marker([v.lat, v.lon], { icon: vIcon(v, sel === v.mmsi), keyboard: false, zIndexOffset: sel === v.mmsi ? 1000 : 0 })
+      .on("click", () => openVessel(v.mmsi)).bindTooltip(escH(v.name || "MMSI " + v.mmsi), { direction: "top", offset: [0, -8] }).addTo(layers.ais));
+    count.textContent = `Суда на карте: ${nf(shown.length)} из ${nf(V.length)} · Терминалы СПГ: ${terminals.length}`;
+    aisNote.textContent = V.length ? "Береговые станции: Балтика и побережье Норвегии с Баренцевым морем. В открытом океане покрытия нет." : "Данные AIS собираются — через пару минут суда появятся.";
+  }
+  async function loadAis() {
+    try { const d = await api("/api/ais"); V = d.vessels; aisInfo = d.status; paintVessels(); paintSources(); } catch (e) { aisNote.textContent = e.message; }
+  }
+  clearInterval(aisTimer); aisTimer = setInterval(() => { if (worldMap && worldMap.hasLayer(layers.ais)) loadAis(); }, 60000);
+
+  async function openVessel(mmsi) {
+    sel = mmsi; paintVessels(); trackLayer.clearLayers();
+    card.hidden = false; card.replaceChildren(h("p", { class: "note" }, "Загружаю…"));
+    let d; try { d = await api("/api/ais/" + mmsi); } catch (e) { card.replaceChildren(h("p", { class: "err" }, e.message)); return; }
+    const v = d.vessel, tr = d.track.map(p => [p.lat, p.lon]);
+    if (tr.length > 1) {
+      L.polyline(tr, { color: "#E9A23B", weight: 2, opacity: .9, dashArray: "4 4", interactive: false }).addTo(trackLayer);
+      d.track.forEach(p => L.circleMarker([p.lat, p.lon], { radius: 2, color: "#E9A23B", weight: 0, fillOpacity: .9 }).bindTooltip(`${fmtWhen(p.ts)}, ${nf(p.sog, 1)} уз`).addTo(trackLayer));
+    }
+    let nm = 0; for (let i = 1; i < tr.length; i++) nm += hav(tr[i - 1], tr[i]);
+    const row = (k, val) => val == null || val === "" ? null : h("div", {}, h("small", {}, k), h("b", {}, val));
+    const ask = `Судно ${v.name || "MMSI " + v.mmsi} (MMSI ${v.mmsi}${v.imo ? ", IMO " + v.imo : ""}), по AIS: ${vkindLabel(v.shiptype).toLowerCase()}, позиция ${v.lat.toFixed(3)}, ${v.lon.toFixed(3)}, скорость ${nf(v.sog, 1)} уз, курс ${nf(v.cog, 0)}°${v.draught ? ", осадка " + nf(v.draught, 1) + " м" : ""}${v.dest ? ", назначение «" + v.dest + "»" : ""}${v.eta ? ", ETA " + v.eta : ""}. Данные получены ${fmtWhen(v.ts)}. Что можно сказать о рейсе: куда вероятно идёт, сколько судосуток до назначения при текущей скорости, гружёное или балластное (по осадке — какие данные нужны, чтобы это проверить)?`;
+    card.replaceChildren(
+      h("div", { class: "vhead" }, h("div", {}, h("h3", {}, v.name || "Без названия"), h("p", {}, `${vkindLabel(v.shiptype)} · MMSI ${v.mmsi}${v.imo ? " · IMO " + v.imo : ""}`)),
+        h("button", { class: "iconbtn", "aria-label": "Закрыть карточку", onclick: () => { card.hidden = true; sel = null; trackLayer.clearLayers(); paintVessels(); } }, icon("close"))),
+      h("div", { class: "vgrid" }, row("Скорость", nf(v.sog, 1) + " уз"), row("Курс", v.cog != null && v.cog < 360 ? nf(v.cog, 0) + "°" : "—"),
+        row("Осадка", v.draught ? nf(v.draught, 1) + " м" : "—"), row("ETA по AIS", v.eta || "—"),
+        h("div", { class: "wide" }, h("small", {}, "Назначение (как ввёл экипаж)"), h("b", {}, v.dest || "—")),
+        h("div", { class: "wide" }, h("small", {}, "Сигнал"), h("b", {}, `${ago(v.ts)} · ${SRC_NAME[v.src] || v.src || "AIS"}`))),
+      h("p", { class: "note", style: "margin:10px 0" }, tr.length > 1 ? `Трек за ${Math.max(1, Math.round((d.track[d.track.length - 1].ts - d.track[0].ts) / 86400))} сут по береговым станциям: ${nf(tr.length)} точек, около ${nf(nm)} миль.` : "Трек появится, когда накопятся новые позиции (храним 7 суток)."),
+      h("div", { class: "row" },
+        h("button", { class: "btn amber small", onclick: () => askToChat(ask) }, "Спросить Лоцмана"),
+        h("button", { class: "btn onDark small", onclick: () => { setPoint("from", [+v.lon.toFixed(3), +v.lat.toFixed(3)], v.name || "MMSI " + v.mmsi); showTab("route"); } }, "Маршрут отсюда"),
+        h("button", { class: "btn onDark small", onclick: () => worldMap.flyTo([v.lat, v.lon], Math.max(worldMap.getZoom(), 7)) }, "Приблизить")));
+  }
+  const hav = (a, b) => { const R = 3440.065, r = Math.PI / 180, dl = (b[0] - a[0]) * r, dn = (b[1] - a[1]) * r;
+    const x = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
+
+  /* --- поиск --- */
+  sinp.addEventListener("input", () => {
+    const q = sinp.value.trim().toLowerCase();
+    if (q.length < 2) { sres.hidden = true; return; }
+    const vs = V.filter(v => (v.name || "").toLowerCase().includes(q) || String(v.mmsi).startsWith(q) || (v.dest || "").toLowerCase().includes(q)).slice(0, 6);
+    const ts = terminals.filter(t => (t.name + " " + t.country).toLowerCase().includes(q)).slice(0, 5);
+    sres.hidden = false;
+    sres.replaceChildren(...vs.map(v => h("button", { onclick: () => { sres.hidden = true; worldMap.flyTo([v.lat, v.lon], Math.max(worldMap.getZoom(), 7)); openVessel(v.mmsi); } },
+      h("span", { class: "sw", style: `background:${VCOL[vkind(v.shiptype)]}` }), h("span", {}, v.name || "MMSI " + v.mmsi, h("small", {}, `${vkindLabel(v.shiptype)} · ${nf(v.sog, 1)} уз${v.dest ? " · " + v.dest : ""}`)))),
+      ...ts.map(t => h("button", { onclick: () => { sres.hidden = true; worldMap.flyTo([t.lat, t.lon], 7); tmarks.get(t.name).openPopup(); } },
+        h("span", { class: "sw", style: `background:${t.kind === "export" ? "#E9A23B" : "#7FB3E0"}` }), h("span", {}, t.name, h("small", {}, `${t.country} · ${t.kind === "export" ? "экспорт СПГ" : "приём СПГ"}`)))),
+      ...(vs.length + ts.length ? [] : [h("p", { class: "note" }, "Ничего не нашлось. Суда видны только в зоне береговых станций.")]));
+  });
+  sinp.addEventListener("blur", () => setTimeout(() => { sres.hidden = true; }, 200));
+  sinp.addEventListener("focus", () => { if (sinp.value.trim().length >= 2) sinp.dispatchEvent(new Event("input")); });
+  sinp.addEventListener("keydown", e => { if (e.key === "Escape") { sinp.value = ""; sres.hidden = true; } if (e.key === "Enter") sres.querySelector("button")?.click(); });
+
+  /* --- панель: слои / суда / маршрут --- */
   const chk = (key, label, color, on) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: on, onchange: e => {
-    if (e.target.checked) { layers[key].addTo(worldMap); if (key === "detail") layers.detail.bringToBack(); if (key === "ais") loadAis(); } else { worldMap.removeLayer(layers[key]); if (key === "ais") clearInterval(aisTimer); } } }),
+    if (e.target.checked) { layers[key].addTo(worldMap); if (key === "detail") layers.detail.bringToBack(); if (key === "ais") loadAis(); if (key === "ice") iceBox.hidden = false; }
+    else { worldMap.removeLayer(layers[key]); if (key === "ice") iceBox.hidden = true; } } }),
     h("span", { class: "sw", style: `background:${color}` }), label);
   const aisNote = h("p", { class: "note", style: "margin:4px 0 0" });
-  async function loadAis() {
-    clearInterval(aisTimer);
-    const pull = async () => {
-      try {
-        const d = await api("/api/ais");
-        layers.ais.clearLayers();
-        d.vessels.forEach(v => L.circleMarker([v.lat, v.lon], { radius: 2.5, weight: 0, fillOpacity: .9, fillColor: v.shiptype >= 80 ? "#E8A33D" : "#5E9BD1" })
-          .bindPopup(`<b>${esc(v.name || "MMSI " + v.mmsi)}</b><br>${v.shiptype >= 80 ? "Танкер / газовоз" : "Грузовое"}, ${nf(v.sog, 1)} уз${v.dest ? "<br>Назначение: " + esc(v.dest) : ""}<br><span style="color:#8ea7bf">${fmtWhen(v.ts)}</span>`).addTo(layers.ais));
-        aisNote.textContent = d.vessels.length ? `Танкеров, газовозов и грузовых судов: ${nf(d.vessels.length)}. Открытые береговые данные: Балтика (Digitraffic) и побережье Норвегии с Баренцевым морем (Kystverket); в океане покрытия нет.`
-          : "Данные AIS собираются — обновите слой через пару минут.";
-      } catch (e) { aisNote.textContent = e.message; }
-    };
-    await pull(); aisTimer = setInterval(pull, 60000);
+  const iceSel = h("select", { class: "inp", "aria-label": "Дата ледовой обстановки", onchange: e => { ice.options.time = e.target.value; ice.redraw(); } },
+    ...[1, 2, 3, 4, 5, 6, 7].map(d => h("option", { value: iceDay(d) }, new Date(Date.now() - d * 86400000).toLocaleDateString("ru-RU", { day: "numeric", month: "long", weekday: "short" }))));
+  const iceBox = h("div", { class: "icebox", hidden: true }, iceSel, h("p", { class: "note", style: "margin:6px 0 0" }, "Концентрация морского льда по спутниковым данным NASA (GHRSST MUR), суточный снимок. Чем ярче цвет, тем плотнее лёд. Это наблюдение, не прогноз."));
+  const tabLayers = h("div", {}, h("h4", {}, "Слои"), chk("ais", "Суда AIS", "#7DB8EA", true), chk("export", "Экспорт СПГ", "#E9A23B", true), chk("import", "Приём СПГ", "#7FB3E0", true),
+    chk("chokes", "Узкие места", "#C8473D", true), chk("ice", "Ледовая обстановка", "#cfe8f3", false), iceBox, chk("detail", "Подробная подложка: порты, берега", "#7f98b0", false));
+  const sources = h("div", { class: "srcs" });
+  function paintSources() {
+    const s = (aisInfo && aisInfo.sources) || {};
+    sources.replaceChildren(...Object.entries(s).map(([k, v]) => h("div", {}, h("span", { class: "sw", style: `background:${v.ok ? "#2A9165" : "#C8473D"}` }), `${SRC_NAME[k] || k}: ${v.ok ? "на связи" : "нет связи"}`)));
   }
+  const kindChk = (k, label) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: F[k], onchange: e => { F[k] = e.target.checked; paintVessels(); } }),
+    h("span", { class: "sw", style: `background:${VCOL[k]}` }), label);
+  const stTabs = h("div", { class: "seg" }, ...[["all", "Все"], ["moving", "Идут"], ["stopped", "Стоят"]].map(([k, l]) =>
+    h("button", { class: F.state === k ? "on" : "", onclick: e => { F.state = k; [...stTabs.children].forEach(b => b.classList.toggle("on", b === e.currentTarget)); paintVessels(); } }, l)));
+  const vmin = h("input", { class: "inp", type: "number", min: 0, max: 40, value: 0, "aria-label": "Скорость от, уз", oninput: e => { F.vmin = +e.target.value || 0; paintVessels(); } });
+  const vmax = h("input", { class: "inp", type: "number", min: 0, max: 40, value: 30, "aria-label": "Скорость до, уз", oninput: e => { F.vmax = e.target.value === "" ? 99 : +e.target.value; paintVessels(); } });
+  const tabShips = h("div", {}, h("h4", {}, "Тип"), kindChk("gas", "Танкеры и газовозы"), kindChk("cargo", "Грузовые"),
+    h("h4", {}, "Состояние"), stTabs, h("h4", {}, "Скорость, уз"), h("div", { class: "row", style: "flex-wrap:nowrap" }, vmin, h("span", { class: "note" }, "—"), vmax),
+    h("h4", {}, "Источники"), sources, aisNote,
+    h("p", { class: "note", style: "margin-top:8px" }, "Стрелка — судно на ходу и его курс, кружок — стоит. Клик по судну открывает карточку и трек."));
+
   // маршрут
-  const names = terminals.map(t => t.name);
-  const dl = h("datalist", { id: "termlist" }, ...names.map(n => h("option", { value: n })));
-  const from = h("input", { class: "inp", list: "termlist", placeholder: "Откуда: терминал или клик по карте" });
+  const dl = h("datalist", { id: "termlist" }, ...terminals.map(t => h("option", { value: t.name })));
+  const from = h("input", { class: "inp", list: "termlist", placeholder: "Откуда: терминал, судно или клик по карте" });
   const to = h("input", { class: "inp", list: "termlist", placeholder: "Куда" });
   const speed = h("input", { class: "inp", type: "number", value: 15, min: 5, max: 30, step: 0.5, "aria-label": "Скорость, узлов" });
   const pts = { from: null, to: null };
   let pickMode = "from";
+  function setPoint(key, p, label) { pts[key] = p; (key === "from" ? from : to).value = label || `${p[1]}, ${p[0]}`; pickMode = key === "from" ? "to" : "from"; }
   const resolve = (inp, key) => { const t = terminals.find(x => x.name === inp.value); if (t) pts[key] = [t.lon, t.lat]; };
   from.addEventListener("change", () => resolve(from, "from")); to.addEventListener("change", () => resolve(to, "to"));
   const avoidBoxes = AVOID.map(([k, l]) => h("label", { class: "check", style: "margin:0" }, h("input", { type: "checkbox", value: k }), l));
   const result = h("div");
   worldMap.on("click", e => {
-    const ll = e.latlng.wrap(); const p = [+ll.lng.toFixed(3), +ll.lat.toFixed(3)];
-    if (pickMode === "from") { pts.from = p; from.value = `${p[1]}, ${p[0]}`; pickMode = "to"; }
-    else { pts.to = p; to.value = `${p[1]}, ${p[0]}`; pickMode = "from"; }
+    if (cur !== "route") return;
+    const ll = e.latlng.wrap(); setPoint(pickMode, [+ll.lng.toFixed(3), +ll.lat.toFixed(3)]);
   });
   const build = h("button", { class: "btn amber block", style: "margin-top:10px", onclick: async () => {
     resolve(from, "from"); resolve(to, "to");
-    if (!pts.from || !pts.to) { result.replaceChildren(h("p", { class: "note" }, "Выберите две точки: из списка терминалов или кликом по карте.")); return; }
+    if (!pts.from || !pts.to) { result.replaceChildren(h("p", { class: "note" }, "Выберите две точки: терминал из списка, судно («Маршрут отсюда») или клик по карте.")); return; }
     build.disabled = true; result.replaceChildren(h("p", { class: "note" }, "Прокладываю маршрут…"));
     try {
       const r = await api("/api/route", { method: "POST", body: { origin: pts.from, dest: pts.to, speed: +speed.value || 15,
         avoid: avoidBoxes.map(b => b.firstChild).filter(i => i.checked).map(i => i.value) } });
       routeLayer.clearLayers();
-      const line = L.polyline(r.coords.map(([lon, lat]) => [lat, lon]), { color: "#E8A33D", weight: 3 }).addTo(routeLayer);
-      [pts.from, pts.to].forEach(p => L.circleMarker([p[1], p[0]], { radius: 6, color: "#fff", weight: 2, fillColor: "#E8A33D", fillOpacity: 1 }).addTo(routeLayer));
+      const line = L.polyline(r.coords.map(([lon, lat]) => [lat, lon]), { color: "#E9A23B", weight: 3 }).addTo(routeLayer);
+      [pts.from, pts.to].forEach(p => L.circleMarker([p[1], p[0]], { radius: 6, color: "#fff", weight: 2, fillColor: "#E9A23B", fillOpacity: 1 }).addTo(routeLayer));
       worldMap.fitBounds(line.getBounds(), { padding: [40, 40] });
       const ask = `Маршрут ${from.value} → ${to.value}: ${nf(r.nm)} морских миль, ${nf(r.days, 1)} сут в пути при ${r.speed} уз. Оцени рейс: круговой рейс, судосутки, риски и узкие места на маршруте.`;
       result.replaceChildren(h("div", { class: "result" }, h("div", { class: "big" }, nf(r.nm) + " миль"),
@@ -635,13 +723,19 @@ async function viewMap() {
     } catch (e) { result.replaceChildren(h("p", { class: "err" }, e.message)); }
     build.disabled = false;
   } }, "Проложить маршрут");
-  panel.append(h("h3", {}, "Карта"), h("p", { class: "note", style: "margin:0" }, "Терминалы СПГ, узкие места и морские расстояния."),
-    h("h4", {}, "Слои"), chk("export", "Экспорт СПГ", "#E8A33D", true), chk("import", "Приём СПГ", "#7FB3E0", true),
-    chk("chokes", "Узкие места", "#CF4A3F", true), chk("ais", "Живые суда AIS: Балтика, Норвегия", "#5E9BD1", false), aisNote,
-    chk("detail", "Подробная подложка: порты, берега", "#7f98b0", false),
-    h("h4", {}, "Маршрут и расстояние"), dl, h("div", { style: "display:grid;gap:8px" }, from, to,
-      h("label", { class: "row", style: "font-size:15px" }, "Скорость, уз", speed)),
-    h("p", { class: "note", style: "margin:10px 0 6px" }, "Обходить:"), h("div", { class: "avoid" }, ...avoidBoxes), build, result);
+  const tabRoute = h("div", {}, dl, h("div", { style: "display:grid;gap:8px;margin-top:12px" }, from, to,
+      h("label", { class: "row", style: "font-size:15px;flex-wrap:nowrap" }, "Скорость, уз", speed)),
+    h("p", { class: "note", style: "margin:10px 0 6px" }, "Обходить:"), h("div", { class: "avoid" }, ...avoidBoxes), build, result,
+    h("p", { class: "note", style: "margin-top:8px" }, "Пока открыта эта вкладка, клик по карте ставит точки «откуда» и «куда»."));
+
+  const TABS = { layers: ["Слои", tabLayers], ships: ["Суда", tabShips], route: ["Маршрут", tabRoute] };
+  let cur = "layers";
+  const tabBar = h("div", { class: "utabs dark", role: "tablist" }, ...Object.entries(TABS).map(([k, [l]]) => h("button", { "data-k": k, onclick: () => showTab(k) }, l)));
+  const body = h("div", { class: "pbody" });
+  function showTab(k) { cur = k; [...tabBar.children].forEach(b => b.classList.toggle("on", b.dataset.k === k)); body.replaceChildren(TABS[k][1]); worldMap.getContainer().style.cursor = k === "route" ? "crosshair" : ""; }
+  panel.append(tabBar, body);
+  showTab("layers");
+  loadAis();
 }
 
 /* ---------- новости ---------- */

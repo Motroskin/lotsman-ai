@@ -32,7 +32,7 @@ def _start_background():
     background.start()
 
 MAIN_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: https://tile.openstreetmap.org; font-src 'self' data:; "
+            "img-src 'self' data: blob: https://tile.openstreetmap.org https://gibs.earthdata.nasa.gov; font-src 'self' data:; "
             "connect-src 'self'; frame-src 'self'; "
             "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
 SANDBOX_CSP = ("sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; form-action 'none'; "
@@ -745,9 +745,18 @@ def sea_route(r: RouteIn, u=Depends(current_user)):
             "days": round(nm / (r.speed * 24), 2), "speed": r.speed}
 
 
+@app.get("/api/ais/{mmsi}")
+def ais_vessel(mmsi: int, u=Depends(current_user)):
+    v = db.one("SELECT * FROM ais WHERE mmsi=?", (mmsi,))
+    if not v:
+        raise HTTPException(404, "Судно не найдено или давно не выходило на связь")
+    track = db.q("SELECT ts,lat,lon,sog FROM ais_track WHERE mmsi=? AND ts>? ORDER BY ts", (mmsi, time.time() - 7 * 86400))
+    return {"vessel": v, "track": track}
+
+
 @app.get("/api/ais")
 def ais(u=Depends(current_user)):
-    rows = db.q("SELECT mmsi,name,shiptype,dest,lat,lon,sog,cog,ts FROM ais WHERE ts>? ORDER BY ts DESC LIMIT 6000",
+    rows = db.q("SELECT mmsi,name,shiptype,dest,lat,lon,sog,cog,ts,draught FROM ais WHERE ts>? ORDER BY ts DESC LIMIT 8000",
                 (time.time() - 3 * 3600,))
     return {"enabled": True, "status": db.get_setting("ais_status"),
             "vessels": rows}
