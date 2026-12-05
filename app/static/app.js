@@ -4,7 +4,64 @@
 const $app = document.getElementById("app");
 const S = { user: null, me: null, convId: null, busy: false, atts: [], drawerTab: "chats",
   tool: null, toolMax: false, prefill: "",
-  model: "sol", effort: "medium", tools: { web: true, kb: true, img: true } };
+  model: "sol", effort: "medium", tools: { web: true, kb: true, img: true }, cab: null };
+
+/* ---------- кабинеты «Море» и «Ж/д»: данные не пересекаются, сервер проверяет кабинет в каждом запросе ---------- */
+const CAB_NAMES = { sea: "Море", rail: "Ж/д" };
+function userCabs() { return String((S.user && S.user.cabinets) || "sea").split(",").filter(c => c in CAB_NAMES); }
+function isRail() { return S.cab === "rail"; }
+function ct(key, sea) { return isRail() && RAIL_TX[key] !== undefined ? RAIL_TX[key] : sea; }
+function cq(u) { return S.cab && /^\/(api|run)\//.test(u) ? u + (u.includes("?") ? "&" : "?") + "cab=" + S.cab : u; }
+function setCab(c) { S.cab = c; document.documentElement.dataset.cab = c; try { localStorage.setItem("lotsman.cab", c); } catch (_) {} }
+function pickCab() {
+  const cs = userCabs(); let c = S.user.last_cab;
+  if (!cs.includes(c)) { try { c = localStorage.getItem("lotsman.cab"); } catch (_) { c = null; } }
+  if (!cs.includes(c)) c = cs.includes(S.user.primary_cab) ? S.user.primary_cab : cs[0];
+  setCab(c);
+}
+async function switchCab(c) {
+  if (c === S.cab || !userCabs().includes(c)) return;
+  setCab(c); S.user.last_cab = c;
+  S.convId = null; S.tool = null; REGS = null; LG.convId = null;
+  api("/api/me/last-cabinet", { method: "PUT", body: { cab: c } }).catch(() => {});
+  await refreshMe(); renderShell(); go("#/home");
+}
+function cabSwitch() {
+  const cs = userCabs();
+  if (cs.length < 2) return isRail() ? h("span", { class: "cabtag" }, CAB_NAMES.rail) : null;
+  return h("div", { class: "cabsw", role: "group", "aria-label": "Кабинет" }, ...cs.map(c =>
+    h("button", { class: c === S.cab ? "on" : "", "aria-pressed": String(c === S.cab), title: "Кабинет «" + CAB_NAMES[c] + "»", onclick: () => switchCab(c) }, CAB_NAMES[c])));
+}
+const RAIL_TX = {
+  ideas: [
+    ["Парк вагонов под план", "Хочу программу, которая считает, сколько вагонов нужно под план перевозки: объём в месяц, плечо, оборот вагона, простой у порта. Задай вопросы, что нужно учесть"],
+    ["Оборот вагона", "Разложи оборот полувагона: гружёный рейс 3 200 км, порожний возврат тем же плечом, погрузка и выгрузка. Каких данных не хватает?"],
+    ["Колея 1520 и 1435", "Как устроена перевалка с колеи 1520 на 1435 на переходах в Китай и что ограничивает пропускную способность? Дай источники с датами"],
+    ["Записка с графиком", "Подготовь записку для руководства в Word с графиком: сравнение двух маршрутов вывоза по железной дороге до порта. Сначала спроси исходные данные"]],
+  starters: [
+    ["Собрать «вагонометр»", "Хочу программу, которая считает потребность в вагонах под план погрузки с учётом оборота и простоя у порта. Задай вопросы, что нужно учесть"],
+    ["Претензия за просрочку", "Груз пришёл на 4 дня позже срока доставки. Как посчитать пени по Уставу ЖДТ и что приложить к претензии? Дай ссылки на нормы"],
+    ["Оборот и вагоно-сутки", "Разложи оборот полувагона на элементы: гружёный рейс, порожний возврат, погрузка, выгрузка, ожидание у порта. Каких данных не хватает?"],
+    ["Записка с графиками", "Подготовь записку для руководства в Word с графиком: сравнение двух маршрутов вывоза по железной дороге. Сначала спроси исходные данные"]],
+  homePh: "Например: сколько полувагонов нужно под 3 млн т угля в год до Усть-Луги?",
+  homeSub: "Опишите её словами — Лоцман уточнит данные, посчитает парк, оборот и вагоно-сутки и, если нужно, соберёт программу.",
+  mapCap: "Железные дороги, перевалки ж/д–море, порты",
+  emptyP: "Лоцман задаст вопросы, подсветит нюансы и посчитает парк, оборот вагона и вагоно-сутки — или соберёт под задачу программу. Программы сохраняются в «Проектах» кабинета «Ж/д»: их можно дорабатывать словами, запускать, выгружать и публиковать. Цифры без источника Лоцман не придумывает и попросит данные.",
+  scenEx: [
+    "Хватит ли пропускной способности Восточного полигона под рост экспорта угля к 2030 году?",
+    "Что будет с контейнерным транзитом Китай — Европа, если ограничат проход через один из погранпереходов?",
+    "Куда уйдёт вывоз удобрений, если порты Балтики окажутся перегружены?",
+    "Как индексация тарифов на перевозку повлияет на экономику дальних перевозок угля?"],
+  calcAsk: "Что здесь стоит посчитать? Предложи расчёт (парк вагонов, оборот, вагоно-сутки, расстояния), выполни его и положи итог на доску.",
+  regsPh: "Найти: СМГС, накладная, пени, ГУ-12…",
+  logi: "железнодорожной логистики",
+  lgHello: "Разберу норму Устава ЖДТ, правила перевозок, тарифный вопрос или условия СМГС, проверю действующую редакцию по официальным источникам и помогу составить претензию. Можно приложить договор в PDF или DOCX.",
+  lgPh: "Вопрос юристу: «Как считать пени за просрочку, если вагон переадресовали в пути?»",
+  newsP: "Железнодорожные издания России и мира в одной ленте. ",
+  kbP: "Методики железнодорожной логистики и опыт, которым делятся пользователи. Ассистент опирается на оба раздела.",
+  kbSearchPh: "Поиск: оборот вагона, тариф, погранпереход",
+  tagsPh: "через запятую: вагоны, тариф, перевалка",
+};
 
 /* ---------- утилиты ---------- */
 function h(tag, attrs = {}, ...kids) {
@@ -40,7 +97,7 @@ const ICONS = {
 };
 function icon(name) { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "i"); s.setAttribute("aria-hidden", "true"); s.innerHTML = ICONS[name]; return s; }
 async function api(path, opts = {}) {
-  const o = { method: opts.method || "GET", headers: { "X-Lotsman": "1" }, credentials: "same-origin" };
+  const o = { method: opts.method || "GET", headers: { "X-Lotsman": "1", ...(S.cab ? { "X-Cabinet": S.cab } : {}) }, credentials: "same-origin" };
   if (opts.body instanceof FormData) o.body = opts.body;
   else if (opts.body !== undefined) { o.body = JSON.stringify(opts.body); o.headers["Content-Type"] = "application/json"; }
   const r = await fetch(path, o);
@@ -56,7 +113,7 @@ async function api(path, opts = {}) {
 }
 async function sse(path, body, onEvent) {
   const r = await fetch(path, { method: "POST", credentials: "same-origin",
-    headers: { "X-Lotsman": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    headers: { "X-Lotsman": "1", "Content-Type": "application/json", ...(S.cab ? { "X-Cabinet": S.cab } : {}) }, body: JSON.stringify(body) });
   if (!r.ok) {
     let msg = `Ошибка ${r.status}`;
     try { const d = await r.json(); msg = typeof d.detail === "string" ? d.detail : msg; } catch (_) {}
@@ -82,7 +139,8 @@ function md(text) {
   return DOMPurify.sanitize(marked.parse(text || "", { gfm: true, breaks: false }));
 }
 if (window.DOMPurify) DOMPurify.addHook("afterSanitizeAttributes", n => {
-  if (n.tagName === "A") { n.setAttribute("target", "_blank"); n.setAttribute("rel", "noopener noreferrer"); } });
+  if (n.tagName === "A") { n.setAttribute("target", "_blank"); n.setAttribute("rel", "noopener noreferrer"); if (n.getAttribute("href")) n.setAttribute("href", cq(n.getAttribute("href"))); }
+  if (n.tagName === "IMG" && n.getAttribute("src")) n.setAttribute("src", cq(n.getAttribute("src"))); });
 function toast(msg, bad) { const t = h("div", { class: "toast" + (bad ? " bad" : "") }, msg); document.body.append(t); setTimeout(() => t.remove(), 3500); }
 function fmtDate(ts) { return new Date(ts * 1000).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric" }); }
 function fmtWhen(ts) {
@@ -109,6 +167,7 @@ async function boot() {
   try { st = await api("/api/state"); } catch (e) { $app.replaceChildren(h("div", { class: "boot" }, "Сервер недоступен: " + e.message)); return; }
   if (!st.user) return renderLanding(st, st.setup_needed ? "setup" : "login");
   S.user = st.user;
+  pickCab();
   await refreshMe();
   renderShell();
   route();
@@ -152,7 +211,8 @@ function renderLanding(st, mode) {
         h("div", {}, h("b", {}, "Ассистент-программист"), h("p", {}, "Перевалки, гружёные и балластные плечи, записки для руководства с графиками и картинками.")),
         h("div", {}, h("b", {}, "Проекты"), h("p", {}, "Флотометры, симуляторы, планировщики. Лоцман сначала ищет готовую программу и дорабатывает её, а не пишет с нуля.")),
         h("div", {}, h("b", {}, "Карта"), h("p", {}, "Терминалы СПГ, узкие места, морские маршруты с расстоянием и временем в пути, живые суда по AIS.")),
-        h("div", {}, h("b", {}, "Новости и знания"), h("p", {}, "Ведущие отраслевые издания в одной ленте, база методик и опыт, которым делятся пользователи.")))),
+        h("div", {}, h("b", {}, "Новости и знания"), h("p", {}, "Ведущие отраслевые издания в одной ленте, база методик и опыт, которым делятся пользователи.")),
+        h("div", {}, h("b", {}, "Два кабинета: Море и Ж/д"), h("p", {}, "У каждого свои проекты, карта, новости и регламенты. Основной кабинет выбирается при регистрации, второй включается в настройках.")))),
     h("footer", { class: "lfoot" }, h("div", { class: "lsec" },
       h("span", {}, "Лоцман работает с открытыми данными и обезличенными подходами."), h("span", {}, "Бесплатно, с месячным лимитом на запросы к ИИ."))));
   $app.replaceChildren(page);
@@ -172,6 +232,11 @@ function fillAuth(card, st, mode) {
     title = "Регистрация"; sub = "Нужны только логин и пароль. Почту и имя мы не спрашиваем.";
     fields = [inp("login", "Логин: латиница, цифры, точка, дефис", "text", { autocomplete: "username", pattern: "[A-Za-z0-9_.\\-]{3,32}" }),
       inp("password", "Пароль, не короче 10 символов", "password", { autocomplete: "new-password", minlength: 10 })];
+    const cabIn = f.cabinet = h("input", { type: "hidden", value: "sea" });
+    const cabPick = h("div", { class: "cabpick", role: "radiogroup", "aria-label": "Основной кабинет" }, ...[["sea", "Море", "Суда, фрахт, порты, перевалка"], ["rail", "Ж/д", "Вагоны, тарифы, станции, переходы"]].map(([k, l, d]) =>
+      h("button", { type: "button", role: "radio", class: k === "sea" ? "on" : "", "aria-checked": String(k === "sea"), onclick: e => { cabIn.value = k;
+        [...cabPick.children].forEach(b => { const on = b === e.currentTarget; b.classList.toggle("on", on); b.setAttribute("aria-checked", String(on)); }); } }, h("b", {}, l), h("small", {}, d))));
+    fields.push(h("div", { class: "field" }, h("span", {}, "Основной кабинет. Второй можно включить позже в настройках аккаунта"), cabPick, cabIn));
     btnText = "Зарегистрироваться"; endpoint = "/api/register";
   } else {
     title = "Вход"; sub = "Рады видеть снова.";
@@ -239,15 +304,22 @@ async function routesMap(el, center, zoom, animate = true) {
     boxZoom: false, keyboard: false, touchZoom: false, zoomSnap: 0.1 }).setView(center, zoom);
   bgMaps.push(m);
   await chartBase(m);
+  if (!bgMaps.includes(m)) return m;   // карту уже убрали, пока грузилась подложка
+  if (isRail()) {
+    ormLayer().addTo(m);
+    try { const d = await railNodes(); if (bgMaps.includes(m)) d.nodes.forEach(n => L.circleMarker([n.lat, n.lon], { radius: 3, color: "#E9A23B", fillOpacity: 1, interactive: false }).addTo(m)); } catch (_) {}
+    return m;
+  }
   try {
     const routes = await (await fetch("/static/geo/hero_routes.json")).json();
     const still = !animate || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!bgMaps.includes(m)) return m;
     routes.forEach((pts, i) => {
       const line = L.polyline([], { color: "#E9A23B", weight: 2, opacity: .9, interactive: false }).addTo(m);
       L.circleMarker(pts[0], { radius: 3, color: "#E9A23B", fillOpacity: 1, interactive: false }).addTo(m);
-      const end = () => L.circleMarker(pts[pts.length - 1], { radius: 3, color: "#E9A23B", fillOpacity: 1, interactive: false }).addTo(m);
+      const end = () => bgMaps.includes(m) && L.circleMarker(pts[pts.length - 1], { radius: 3, color: "#E9A23B", fillOpacity: 1, interactive: false }).addTo(m);
       if (still) { line.setLatLngs(pts); end(); return; }
-      let k = 0; const step = () => { k += 2; line.setLatLngs(pts.slice(0, k)); if (k < pts.length) requestAnimationFrame(step); else end(); };
+      let k = 0; const step = () => { if (!bgMaps.includes(m)) return; k += 2; line.setLatLngs(pts.slice(0, k)); if (k < pts.length) requestAnimationFrame(step); else end(); };
       setTimeout(step, 300 + i * 600);
     });
   } catch (_) {}
@@ -265,13 +337,13 @@ function renderShell() {
   const close = () => { menu.hidden = true; document.removeEventListener("click", outside); };
   const outside = e => { if (!menu.parentNode.contains(e.target)) close(); };
   const mi = (label, fn) => h("button", { onclick: () => { close(); fn(); } }, label);
-  menu.append(mi("Кабинет", () => go("#/account")), ...(S.user.role === "admin" ? [mi("Админка", () => go("#/admin"))] : []), h("hr"),
+  menu.append(mi("Аккаунт", () => go("#/account")), ...(S.user.role === "admin" ? [mi("Админка", () => go("#/admin"))] : []), h("hr"),
     mi("Выйти", async () => { await api("/api/logout", { method: "POST" }); S.user = null; S.tool = null; boot(); }));
   const userBtn = h("button", { "aria-haspopup": "true", onclick: e => { e.stopPropagation(); menu.hidden = !menu.hidden; if (!menu.hidden) document.addEventListener("click", outside); } },
     h("span", { class: "ava" }, (S.user.login || "?")[0]), h("span", {}, S.user.login));
   $nav = h("nav", { class: "topnav", "aria-label": "Разделы" }, ...NAV.map(([id, label]) => h("button", { "data-id": id, onclick: () => go("#/" + id) }, label)));
   $main = h("main", { class: "main" });
-  $app.replaceChildren(h("div", { class: "app" }, h("header", { class: "topbar" }, brand(() => go("#/home")), $nav, h("span", { class: "grow" }), $meter,
+  $app.replaceChildren(h("div", { class: "app" }, h("header", { class: "topbar" }, brand(() => go("#/home")), cabSwitch(), $nav, h("span", { class: "grow" }), $meter,
     h("div", { class: "usermenu" }, userBtn, menu)), $main));
   paintMeter();
 }
@@ -314,7 +386,7 @@ const IDEAS = [
 ];
 function askToChat(text) { S.prefill = text; S.autoSend = true; S.tool = null; go("#/chat"); }
 async function viewHome() {
-  const ta = h("textarea", { rows: 1, placeholder: "Например: сколько судов нужно под 15 млн т в год с перевалкой в Мурманске?", "aria-label": "Задача для Лоцмана",
+  const ta = h("textarea", { rows: 1, placeholder: ct("homePh", "Например: сколько судов нужно под 15 млн т в год с перевалкой в Мурманске?"), "aria-label": "Задача для Лоцмана",
     oninput: autoGrow, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go1(); } } });
   const go1 = () => { const t = ta.value.trim(); if (t) askToChat(t); else ta.focus(); };
   const mapbg = h("div", { class: "mapbg", "aria-hidden": "true" });
@@ -322,14 +394,14 @@ async function viewHome() {
   const hello = hour < 5 ? "Доброй ночи" : hour < 12 ? "Доброе утро" : hour < 18 ? "Добрый день" : "Добрый вечер";
   const projects = h("div", { class: "gallery" }), chats = h("div", { class: "lines" }), news = h("div", { class: "lines" });
   const mapcard = h("button", { class: "mapcard", onclick: () => go("#/map") }, h("div", { class: "m" }),
-    h("div", { class: "cap" }, h("b", {}, "Карта"), h("span", {}, "Терминалы СПГ, узкие места, маршруты и суда AIS")));
+    h("div", { class: "cap" }, h("b", {}, "Карта"), h("span", {}, ct("mapCap", "Терминалы СПГ, узкие места, маршруты и суда AIS"))));
   const page = h("div", { class: "page" },
     h("section", { class: "hero" }, mapbg, h("div", { class: "shade" }),
       h("div", { class: "inner" },
         h("h1", {}, `${hello}, ${S.user.login}. Какую задачу решаем?`),
-        h("p", { class: "sub" }, "Опишите её словами — Лоцман уточнит данные, посчитает в судосутках и, если нужно, соберёт программу."),
+        h("p", { class: "sub" }, ct("homeSub", "Опишите её словами — Лоцман уточнит данные, посчитает в судосутках и, если нужно, соберёт программу.")),
         h("div", { class: "ask" }, ta, h("button", { class: "send", "aria-label": "Отправить", onclick: go1 }, icon("send"))),
-        h("div", { class: "ideas" }, ...IDEAS.map(([t, q]) => h("button", { onclick: () => { ta.value = q; autoGrow.call(ta); ta.focus(); } }, t))))),
+        h("div", { class: "ideas" }, ...ct("ideas", IDEAS).map(([t, q]) => h("button", { onclick: () => { ta.value = q; autoGrow.call(ta); ta.focus(); } }, t))))),
     h("div", { class: "wrap" }, h("div", { class: "homegrid" },
       h("div", {}, h("div", { class: "section-title" }, "Мои проекты", h("button", { class: "more", onclick: () => go("#/tools") }, "Все проекты")), projects),
       h("div", {}, h("div", { class: "section-title" }, "Последние диалоги", h("button", { class: "more", onclick: () => go("#/chat") }, "Новый диалог")), chats,
@@ -409,8 +481,8 @@ async function viewAssistant(convId) {
     } catch (e) { toast(e.message, true); go("#/chat"); }
   } else {
     $msgs.append(h("div", { class: "empty" }, h("h3", {}, "Опишите техническую задачу"),
-      h("p", {}, "Лоцман задаст вопросы, подсветит нюансы и посчитает в судосутках — или соберёт под задачу программу. Программы сохраняются в «Проектах»: их можно дорабатывать словами, запускать, выгружать и публиковать для других. Цифры без источника Лоцман не придумывает и попросит данные."),
-      h("div", { class: "starters" }, ...STARTERS.map(([t, s]) => h("button", { onclick: () => { $input.value = s; autoGrow.call($input); $input.focus(); } }, h("b", {}, t), s)))));
+      h("p", {}, ct("emptyP", "Лоцман задаст вопросы, подсветит нюансы и посчитает в судосутках — или соберёт под задачу программу. Программы сохраняются в «Проектах»: их можно дорабатывать словами, запускать, выгружать и публиковать для других. Цифры без источника Лоцман не придумывает и попросит данные.")),
+      h("div", { class: "starters" }, ...ct("starters", STARTERS).map(([t, s]) => h("button", { onclick: () => { $input.value = s; autoGrow.call($input); $input.focus(); } }, h("b", {}, t), s)))));
   }
   $input.focus();
   if (auto && S.me.ai_ready) send();
@@ -447,7 +519,7 @@ async function paintTool() {
     try { p = await api("/api/programs/" + t.id); title = p.title; own = p.own; } catch (e) { toast(e.message, true); S.tool = null; return paintTool(); }
   }
   t.title = title; t.own = own;
-  const src = t.kind === "b" ? "/run/builtin/" + t.id : "/run/program/" + t.id + "?v=" + Date.now();
+  const src = cq(t.kind === "b" ? "/run/builtin/" + t.id : "/run/program/" + t.id + "?v=" + Date.now());
   const btns = [];
   if (p && own) btns.push(h("button", { class: "iconbtn", title: "Название и публикация", "aria-label": "Свойства", onclick: () => editMeta(p) }, icon("edit")));
   if (p) btns.push(h("button", { class: "iconbtn", title: "Выгрузить", "aria-label": "Выгрузить", onclick: () => exportProject(p) }, icon("dl")));
@@ -501,12 +573,12 @@ function toolCard(t) {
     h("button", { class: "btn amber small", onclick: () => openTool("u", String(t.id)) }, "Открыть"));
 }
 function imageBlock(name) {
-  const url = "/api/img/" + encodeURIComponent(name);
+  const url = cq("/api/img/" + encodeURIComponent(name));
   return h("figure", { class: "genimg" }, h("img", { src: url, alt: "Сгенерированное изображение", loading: "lazy" }),
     h("figcaption", {}, h("a", { href: url, download: name }, "Скачать PNG")));
 }
 function lfileBlock(f) {
-  const url = "/api/file/" + encodeURIComponent(f.name);
+  const url = cq("/api/file/" + encodeURIComponent(f.name));
   if (/\.(png|jpe?g|webp|gif|svg)$/i.test(f.filename || "")) return h("figure", { class: "genimg" }, h("img", { src: url, alt: f.filename, loading: "lazy" }),
     h("figcaption", {}, h("a", { href: url, download: f.filename }, "Скачать " + f.filename)));
   return h("a", { class: "btn ghost small", href: url, download: f.filename }, icon("dl"), f.filename);
@@ -522,7 +594,7 @@ function decorate(wrap, meta) {
   bubble.append(...lfilesBlock(meta.lfiles || []));
   (meta.tools || []).forEach(t => bubble.append(toolCard(t)));
   if (meta.files && meta.files.length) bubble.append(h("div", { class: "files" }, ...meta.files.map(f =>
-    h("a", { class: "btn ghost small", href: `/api/cfile/${encodeURIComponent(f.container_id)}/${encodeURIComponent(f.file_id)}` }, "Скачать " + (f.filename || "файл")))));
+    h("a", { class: "btn ghost small", href: cq(`/api/cfile/${encodeURIComponent(f.container_id)}/${encodeURIComponent(f.file_id)}`) }, "Скачать " + (f.filename || "файл")))));
   if (meta.sources && meta.sources.length) bubble.append(h("div", { class: "sources" }, "Источники: ",
     ...meta.sources.map(s => h("a", { href: s.url, target: "_blank", rel: "noopener noreferrer", title: s.url }, s.title))));
   if (meta.error) bubble.append(h("div", { class: "err" }, meta.error));
@@ -591,9 +663,9 @@ async function viewTools(ref) {
   let d;
   try { d = await api("/api/programs"); } catch (e) { listBox.replaceChildren(h("p", { class: "err" }, e.message)); return; }
   const all = [
-    ...d.mine.map(p => ({ g: "mine", ref: "u" + p.id, title: p.title, desc: p.description, src: `/run/program/${p.id}?v=${Math.round(p.updated_at)}`, meta: (p.shared ? "Опубликован · " : "Мой · ") + "изменён " + fmtDate(p.updated_at) })),
-    ...d.shared.map(p => ({ g: "shared", ref: "u" + p.id, title: p.title, desc: p.description, src: `/run/program/${p.id}?v=${Math.round(p.updated_at)}`, meta: "Сообщество · " + p.author })),
-    ...d.builtin.map(b => ({ g: "builtin", ref: "b" + b.slug, title: b.title, desc: b.description, src: "/run/builtin/" + b.slug, meta: "Базовый прибор" })),
+    ...d.mine.map(p => ({ g: "mine", ref: "u" + p.id, title: p.title, desc: p.description, src: cq(`/run/program/${p.id}?v=${Math.round(p.updated_at)}`), meta: (p.shared ? "Опубликован · " : "Мой · ") + "изменён " + fmtDate(p.updated_at) })),
+    ...d.shared.map(p => ({ g: "shared", ref: "u" + p.id, title: p.title, desc: p.description, src: cq(`/run/program/${p.id}?v=${Math.round(p.updated_at)}`), meta: "Сообщество · " + p.author })),
+    ...d.builtin.map(b => ({ g: "builtin", ref: "b" + b.slug, title: b.title, desc: b.description, src: cq("/run/builtin/" + b.slug), meta: "Базовый прибор" })),
   ];
   function paint() {
     const q = SBX.q.trim();
@@ -616,9 +688,9 @@ async function viewProject(ref) {
   let p = null, title = BUILTIN_NAMES[id] || "Прибор", desc = "", src;
   if (kind === "u") {
     try { p = await api("/api/programs/" + id); } catch (e) { toast(e.message, true); return go("#/tools"); }
-    title = p.title; desc = p.description || ""; src = `/run/program/${id}?v=${Math.round(p.updated_at)}`;
+    title = p.title; desc = p.description || ""; src = cq(`/run/program/${id}?v=${Math.round(p.updated_at)}`);
   } else {
-    src = "/run/builtin/" + id;
+    src = cq("/run/builtin/" + id);
     try { const d = await api("/api/programs"); const b = d.builtin.find(x => x.slug === id); if (b) { title = b.title; desc = b.description || ""; } } catch (_) {}
   }
   const frame = h("iframe", { src, title, sandbox: "allow-scripts allow-downloads allow-modals" });
@@ -666,7 +738,78 @@ function vIcon(v, sel, mine) {
     : `<svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="3.6" style="fill:${col};${ring}"/></svg>`;
   return L.divIcon({ className: "vmark" + (mine ? " mine" : ""), html: html + (mine ? `<b class="vname">${escH(v.name || v.mmsi)}</b>` : ""), iconSize: moving ? [14, 18] : [10, 10], iconAnchor: moving ? [7, 9] : [5, 5] });
 }
+/* Ж/д слой: пути OpenRailwayMap и узлы перевалки ж/д–море (у каждого узла — открытый источник) */
+const ORM_STYLES = [["standard", "Инфраструктура"], ["electrification", "Электрификация"], ["gauge", "Колея"], ["maxspeed", "Скорости"]];
+function ormLayer(style = "standard") {
+  return L.tileLayer("https://tiles.openrailwaymap.org/{style}/{z}/{x}/{y}.png", { style, maxZoom: 19, opacity: .95, className: "orm",
+    attribution: 'Ж/д: <a href="https://www.openrailwaymap.org/" target="_blank" rel="noopener noreferrer">OpenRailwayMap</a>, CC-BY-SA 2.0; данные © участники OpenStreetMap' });
+}
+let RSN = null;
+async function railNodes() { if (!RSN) RSN = await api("/api/map/rail-sea-nodes"); return RSN; }
+function nodePopup(n) {
+  return `<b>${escH(n.name)}</b><br>${escH(n.port)}, ${escH(n.country)}<br>Грузы: ${escH((n.cargo || []).join(", "))}`
+    + (n.note ? `<br><span style="color:#b9cadb">${escH(n.note)}</span>` : "")
+    + `<br><a href="${escH(n.source_url)}" target="_blank" rel="noopener noreferrer">Источник: ${escH(n.source_name || "открытый источник")}</a>`
+    + `<br><span style="color:#8ea7bf">Координаты приблизительные</span>`;
+}
+const NODE_COL = "#C9A0FF";
+function nodeMarker(n) {
+  return L.circleMarker([n.lat, n.lon], { radius: 6, color: NODE_COL, weight: 2, fillColor: "#0A1A2A", fillOpacity: 1 })
+    .bindPopup(nodePopup(n), { maxWidth: 320 }).bindTooltip(escH(n.port), { direction: "top", offset: [0, -6] });
+}
+
+async function viewRailMap() {
+  const panel = h("aside", { class: "mappanel" }), count = h("div", { class: "mapcount" }), sres = h("div", { class: "sres", hidden: true });
+  const sinp = h("input", { class: "inp", type: "search", placeholder: "Найти порт, перевалку или груз", "aria-label": "Поиск на карте" });
+  $main.replaceChildren(h("div", { class: "mapwrap" }, h("div", { id: "worldmap" }), h("div", { class: "mapsearch" }, sinp, sres), panel, count));
+  if (!window.L) { await new Promise(r => setTimeout(r, 300)); if (!window.L) { panel.textContent = "Не загрузилась библиотека карты."; return; } }
+  worldMap = L.map("worldmap", { worldCopyJump: true, zoomControl: false, minZoom: 2, maxZoom: 16 }).setView([52, 60], 3);
+  L.control.zoom({ position: "bottomright", zoomInTitle: "Приблизить", zoomOutTitle: "Отдалить" }).addTo(worldMap);
+  const me = worldMap;
+  await chartBase(worldMap);
+  if (worldMap !== me) return;
+  mapOverlays(worldMap);
+  const detail = osmDetail(), orm = ormLayer("standard").addTo(worldMap), nodesLayer = L.layerGroup().addTo(worldMap);
+  const F = { ru: true, world: true };
+  let nodes = [], checked = "";
+  const marks = new Map();
+  function paintNodes() {
+    nodesLayer.clearLayers();
+    const shown = nodes.filter(n => F[n.region === "ru" ? "ru" : "world"]);
+    shown.forEach(n => nodesLayer.addLayer(marks.get(n.id)));
+    count.textContent = `Перевалки ж/д–море: ${shown.length} из ${nodes.length}` + (checked ? ` · проверено ${checked}` : "");
+  }
+  try { const d = await railNodes(); if (worldMap !== me) return; nodes = d.nodes; checked = d.checked || ""; nodes.forEach(n => marks.set(n.id, nodeMarker(n))); paintNodes(); }
+  catch (e) { count.textContent = e.message; }
+  sinp.addEventListener("input", () => {
+    const q = sinp.value.trim().toLowerCase();
+    if (q.length < 2) { sres.hidden = true; return; }
+    const found = nodes.filter(n => [n.name, n.port, n.country, ...(n.cargo || [])].join(" ").toLowerCase().includes(q)).slice(0, 8);
+    sres.hidden = false;
+    sres.replaceChildren(...(found.length ? found.map(n => h("button", { onclick: () => { sres.hidden = true; worldMap.flyTo([n.lat, n.lon], 9); marks.get(n.id).openPopup(); } },
+      h("span", { class: "sw", style: `background:${NODE_COL}` }), h("span", {}, n.port, h("small", {}, `${n.country} · ${(n.cargo || []).slice(0, 3).join(", ")}`))))
+      : [h("p", { class: "note" }, "Такого узла в каталоге нет. Узлы добавляются, только если есть открытый источник.")]));
+  });
+  sinp.addEventListener("blur", () => setTimeout(() => { sres.hidden = true; }, 200));
+  sinp.addEventListener("keydown", e => { if (e.key === "Escape") { sinp.value = ""; sres.hidden = true; } if (e.key === "Enter") sres.querySelector("button")?.click(); });
+  const box = (on, label, color, fn) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: on, onchange: e => fn(e.target.checked) }),
+    h("span", { class: "sw", style: `background:${color}` }), label);
+  const toggle = (layer, on) => { if (on) layer.addTo(worldMap); else worldMap.removeLayer(layer); };
+  const styleSeg = h("div", { class: "seg", style: "margin:6px 0 4px" }, ...ORM_STYLES.map(([k, l]) => h("button", { class: k === "standard" ? "on" : "",
+    onclick: e => { orm.options.style = k; orm.redraw(); [...styleSeg.children].forEach(b => b.classList.toggle("on", b === e.currentTarget)); } }, l)));
+  panel.append(h("div", { class: "pbody" },
+    h("h4", {}, "Слои"),
+    box(true, "Железные дороги (OpenRailwayMap)", "#E9A23B", on => toggle(orm, on)), styleSeg,
+    box(true, "Перевалки ж/д–море и порты", NODE_COL, on => toggle(nodesLayer, on)),
+    box(false, "Подробная подложка: города, берега", "#7f98b0", on => { toggle(detail, on); if (on) detail.bringToBack(); }),
+    h("h4", {}, "Районы"),
+    box(true, "Россия", NODE_COL, on => { F.ru = on; paintNodes(); }),
+    box(true, "Крупные порты мира", NODE_COL, on => { F.world = on; paintNodes(); }),
+    h("p", { class: "note", style: "margin-top:10px" }, "Пути и станции — OpenRailwayMap, данные участников OpenStreetMap. Узел перевалки попадает на карту, только если у него есть открытый источник: он указан в карточке узла. Координаты — центр портового района, ±2–5 км.")));
+}
+
 async function viewMap() {
+  if (isRail()) return viewRailMap();
   const panel = h("aside", { class: "mappanel" }), card = h("aside", { class: "vcard", hidden: true });
   const count = h("div", { class: "mapcount" }), sres = h("div", { class: "sres", hidden: true });
   const sinp = h("input", { class: "inp", type: "search", placeholder: "Найти судно, MMSI, порт назначения или терминал", "aria-label": "Поиск на карте" });
@@ -688,8 +831,14 @@ async function viewMap() {
     export: L.layerGroup(terminals.filter(t => t.kind === "export").map(t => tmarks.get(t.name))),
     import: L.layerGroup(terminals.filter(t => t.kind === "import").map(t => tmarks.get(t.name))),
     chokes: L.layerGroup(chokes.map(c => L.circleMarker([c.lat, c.lon], { radius: 9, color: "#C8473D", weight: 2, fillOpacity: 0, dashArray: "3 3" }).bindPopup(`<b>${escH(c.name)}</b><br>${escH(c.note)}`))),
-    ais: L.layerGroup(), ice, detail: osmDetail(),
+    ais: L.layerGroup(), ice, detail: osmDetail(), rail: L.layerGroup(),
   };
+  let railLoaded = false;
+  async function ensureRail() {
+    if (railLoaded) return; railLoaded = true;
+    layers.rail.addLayer(ormLayer());
+    try { (await railNodes()).nodes.forEach(n => layers.rail.addLayer(nodeMarker(n))); } catch (e) { toast(e.message, true); }
+  }
   ["export", "import", "chokes", "ais"].forEach(k => layers[k].addTo(worldMap));
   const trackLayer = L.layerGroup().addTo(worldMap), routeLayer = L.layerGroup().addTo(worldMap);
 
@@ -781,15 +930,17 @@ async function viewMap() {
 
   /* --- панель: слои / суда / маршрут --- */
   const chk = (key, label, color, on) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: on, onchange: e => {
-    if (e.target.checked) { layers[key].addTo(worldMap); if (key === "detail") layers.detail.bringToBack(); if (key === "ais") loadAis(); if (key === "ice") iceBox.hidden = false; }
-    else { worldMap.removeLayer(layers[key]); if (key === "ice") iceBox.hidden = true; } } }),
+    if (e.target.checked) { layers[key].addTo(worldMap); if (key === "detail") layers.detail.bringToBack(); if (key === "ais") loadAis(); if (key === "ice") iceBox.hidden = false; if (key === "rail") { ensureRail(); railBox.hidden = false; } }
+    else { worldMap.removeLayer(layers[key]); if (key === "ice") iceBox.hidden = true; if (key === "rail") railBox.hidden = true; } } }),
     h("span", { class: "sw", style: `background:${color}` }), label);
   const aisNote = h("p", { class: "note", style: "margin:4px 0 0" });
   const iceSel = h("select", { class: "inp", "aria-label": "Дата ледовой обстановки", onchange: e => { ice.options.time = e.target.value; ice.redraw(); } },
     ...[1, 2, 3, 4, 5, 6, 7].map(d => h("option", { value: iceDay(d) }, new Date(Date.now() - d * 86400000).toLocaleDateString("ru-RU", { day: "numeric", month: "long", weekday: "short" }))));
+  const railBox = h("div", { class: "icebox", hidden: true }, h("p", { class: "note", style: "margin:0" }, "Только для просмотра. Пути — OpenRailwayMap, узлы перевалки ж/д–море — по открытым источникам: ссылка в карточке узла. Расчёты по железной дороге — в кабинете «Ж/д»."));
   const iceBox = h("div", { class: "icebox", hidden: true }, iceSel, h("p", { class: "note", style: "margin:6px 0 0" }, "Концентрация морского льда по спутниковым данным NASA (GHRSST MUR), суточный снимок. Чем ярче цвет, тем плотнее лёд. Это наблюдение, не прогноз."));
   const tabLayers = h("div", {}, h("h4", {}, "Слои"), chk("ais", "Суда AIS", "#7DB8EA", true), chk("export", "Экспорт СПГ", "#E9A23B", true), chk("import", "Приём СПГ", "#7FB3E0", true),
-    chk("chokes", "Узкие места", "#C8473D", true), chk("ice", "Ледовая обстановка", "#cfe8f3", false), iceBox, chk("detail", "Подробная подложка: порты, берега", "#7f98b0", false));
+    chk("chokes", "Узкие места", "#C8473D", true), chk("ice", "Ледовая обстановка", "#cfe8f3", false), iceBox, chk("detail", "Подробная подложка: порты, берега", "#7f98b0", false),
+    chk("rail", "Ж/д пути и перевалки ж/д–море", NODE_COL, false), railBox);
   const sources = h("div", { class: "srcs" });
   function paintSources() {
     const s = (aisInfo && aisInfo.sources) || {};
@@ -915,7 +1066,7 @@ async function viewScenList() {
       h("h2", {}, "Сценарное моделирование"),
       h("p", {}, "Доска расследования для сложных вопросов мировой логистики. Улики, участники и версии висят на доске, нити показывают, что что подтверждает. Аналитик составит план, соберёт данные с источниками, посчитает и поможет написать записку."),
       h("div", { class: "sc-ask" }, q, h("button", { class: "btn", onclick: start }, "Начать расследование")),
-      h("div", { class: "sc-ex" }, ...SCEN_EXAMPLES.map(t => h("button", { onclick: () => { q.value = t; autoGrow.call(q); q.focus(); } }, t))))),
+      h("div", { class: "sc-ex" }, ...ct("scenEx", SCEN_EXAMPLES).map(t => h("button", { onclick: () => { q.value = t; autoGrow.call(q); q.focus(); } }, t))))),
     h("div", { class: "nwrap" },
       exBox,
       h("div", { class: "sc-listhead" }, h("h3", {}, "Мои расследования"), h("button", { class: "btn ghost small", onclick: () => imp.click() }, "Загрузить из Obsidian"), imp),
@@ -1115,7 +1266,7 @@ async function viewBoard(id) {
 
   // --- программы из «Проектов» прямо на доске ---
   async function openToolModal(ref, card) {
-    const src = ref[0] === "b" ? "/run/builtin/" + ref.slice(1) : "/run/program/" + ref.slice(1);
+    const src = cq(ref[0] === "b" ? "/run/builtin/" + ref.slice(1) : "/run/program/" + ref.slice(1));
     const res = h("textarea", { class: "inp", rows: 2, placeholder: "Итог расчёта, который положить на доску: цифры и допущения" });
     const bg = modal(card?.title || "Программа", h("div", { class: "bd-toolmodal" }, h("iframe", { src, sandbox: "allow-scripts allow-downloads allow-modals", title: "Программа" }), res), close => [
       h("a", { class: "btn ghost", href: src, target: "_blank", rel: "noopener" }, "В отдельной вкладке"), h("span", { style: "flex:1" }),
@@ -1150,7 +1301,7 @@ async function viewBoard(id) {
   const QUICK = [["План расследования", "Составь план расследования по вопросу на доске: какие улики нужны и где их искать. Запиши план на доску."],
     ["Собрать улики", "Иди по плану: найди улики с источниками и датами, положи на доску участников и факты, отметь выполненные шаги."],
     ["Версии", "Сформулируй 3–5 версий с вероятностями, протяни нити от улик (подтверждает или опровергает) и добавь индикаторы."],
-    ["А что если…", null], ["Посчитать", "Что здесь стоит посчитать? Предложи расчёт (флот, судосутки, тонно-мили, расстояния), выполни его и положи итог на доску."],
+    ["А что если…", null], ["Посчитать", ct("calcAsk", "Что здесь стоит посчитать? Предложи расчёт (флот, судосутки, тонно-мили, расстояния), выполни его и положи итог на доску.")],
     ["Записка", "Напиши аналитическую записку для руководства по этой доске."]];
   const quick = h("div", { class: "sc-quick" }, ...QUICK.map(([l, t]) => h("button", { onclick: () => { if (t) send(t); else { input.value = "А что если "; autoGrow.call(input); input.focus(); } } }, l)));
   const wordBtn = (text) => h("button", { class: "btn ghost small sc-word", onclick: async () => {
@@ -1206,7 +1357,7 @@ async function viewBoard(id) {
     h("div", { class: "bd-add" }, tb("Улика", "evidence"), tb("Участник", "actor"), tb("Версия", "hypothesis"), tb("Индикатор", "indicator"), tb("Заметка", "note")),
     h("span", { style: "flex:1" }),
     h("button", { class: "bd-btn", onclick: pickTool }, "Программы"),
-    h("a", { class: "bd-btn", href: `/api/boards/${id}/canvas`, title: "Выгрузить доску в Obsidian Canvas" }, "В Obsidian"),
+    h("a", { class: "bd-btn", href: cq(`/api/boards/${id}/canvas`), title: "Выгрузить доску в Obsidian Canvas" }, "В Obsidian"),
     h("button", { class: "bd-btn sc-toggle", onclick: () => root.classList.toggle("chat-open") }, "Аналитик"));
   const zoomCtl = h("div", { class: "bd-zoom" }, h("button", { "aria-label": "Приблизить", onclick: () => zoomBy(1.2) }, "+"), h("button", { "aria-label": "Отдалить", onclick: () => zoomBy(1 / 1.2) }, "−"), h("button", { onclick: () => fit() }, "Вся доска"));
   const legend = h("div", { class: "bd-legend" }, ...REL_ORDER.slice(0, 4).map(k => h("span", { class: "r-" + k }, h("i", {}), REL_RU[k])));
@@ -1226,7 +1377,7 @@ async function viewRegs(sel) {
   if (!REGS) { try { REGS = await api("/api/regs"); } catch (e) { return pageWrap(h("p", { class: "err" }, e.message)); } }
   const R = REGS, q = { text: "" };
   const list = h("div", { class: "rg-list" }), reader = h("article", { class: "rg-reader" });
-  const search = h("input", { class: "rg-search", type: "search", placeholder: "Найти: СМП, NOR, демерредж, Сабетта…", "aria-label": "Поиск по регламентам",
+  const search = h("input", { class: "rg-search", type: "search", placeholder: ct("regsPh", "Найти: СМП, NOR, демерредж, Сабетта…"), "aria-label": "Поиск по регламентам",
     oninput: e => { q.text = e.target.value.toLowerCase(); paintList(); } });
   const hit = x => !q.text || (x.title + " " + (x.summary || x.desc || "") + " " + (x.tags || []).join(" ") + " " + (x.ref || "")).toLowerCase().includes(q.text);
   function paintList() {
@@ -1253,7 +1404,7 @@ async function viewRegs(sel) {
         h("div", { class: "rg-kicker" }, t.audience === "legal" ? "Образец для юристов" : "Образец для коммерции", " · ", t.lang === "en" ? "на английском" : "на русском"),
         h("h1", {}, t.title), h("p", { class: "rg-lead" }, t.desc),
         h("div", { class: "row rg-actions" },
-          h("a", { class: "btn", href: `/api/regs/template/${tid}/docx` }, icon("dl"), "Скачать .docx"),
+          h("a", { class: "btn", href: cq(`/api/regs/template/${tid}/docx`) }, icon("dl"), "Скачать .docx"),
           h("button", { class: "btn ghost", onclick: async () => { try { await navigator.clipboard.writeText(t.body); toast("Текст скопирован"); } catch (_) { toast("Буфер недоступен — скачайте .docx", true); } } }, "Скопировать текст"),
           h("button", { class: "btn ghost", onclick: () => legalAsk(`Помоги заполнить образец «${t.title}». Задай вопросы по недостающим данным, затем выдай готовый текст.`) }, "Заполнить с юристом")),
         h("div", { class: "rg-doc bubble", html: md(t.body) }),
@@ -1281,12 +1432,12 @@ async function viewRegs(sel) {
       h("p", { class: "rg-summary" }, x.summary || ""),
       h("div", { class: "row rg-actions" },
         x.url ? h("a", { class: "btn", href: x.url, target: "_blank", rel: "noopener noreferrer" }, icon("ext"), "Первоисточник") : h("span", { class: "note" }, "Ссылка на официальный текст не указана — юрист найдёт актуальную редакцию."),
-        h("button", { class: "btn ghost", onclick: () => legalAsk(`Разбери документ «${x.title}» (${[x.issuer, x.ref].filter(Boolean).join(", ")}): действующая редакция, ключевые требования для морской логистики и на что обратить внимание. Дай ссылки на официальные источники.`) }, "Разобрать с юристом")),
+        h("button", { class: "btn ghost", onclick: () => legalAsk(`Разбери документ «${x.title}» (${[x.issuer, x.ref].filter(Boolean).join(", ")}): действующая редакция, ключевые требования для ${ct("logi", "морской логистики")} и на что обратить внимание. Дай ссылки на официальные источники.`) }, "Разобрать с юристом")),
       h("p", { class: "rg-foot" }, `Каталог проверен ${R.checked}. Редакции и санкционные режимы меняются — перед решением сверяйте с первоисточником.`));
   }
   // --- чат юриста ---
   const msgs = h("div", { class: "lg-msgs" }), atts = h("div", { class: "atts" });
-  const input = h("textarea", { placeholder: "Вопрос юристу: «С какого момента считается сталийное время, если NOR подали до свободной практики?»", "aria-label": "Вопрос юристу",
+  const input = h("textarea", { placeholder: ct("lgPh", "Вопрос юристу: «С какого момента считается сталийное время, если NOR подали до свободной практики?»"), "aria-label": "Вопрос юристу",
     oninput: autoGrow, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); legalSend(); } } });
   const sendB = h("button", { class: "send", "aria-label": "Отправить", onclick: () => legalSend() }, icon("send"));
   const fileInp = h("input", { type: "file", multiple: true, style: "display:none", accept: ".pdf,.docx,.txt,.md,.png,.jpg,.jpeg", onchange: async e => {
@@ -1300,7 +1451,7 @@ async function viewRegs(sel) {
   async function loadConv() {
     msgs.replaceChildren();
     if (!LG.convId) { msgs.append(h("div", { class: "lg-hello" }, h("b", {}, "Юрист Лоцмана"),
-      h("p", {}, "Разберу норму, оговорку чартера или санкционный режим, проверю действующую редакцию по официальным источникам и помогу составить письмо. Можно приложить договор в PDF или DOCX."),
+      h("p", {}, ct("lgHello", "Разберу норму, оговорку чартера или санкционный режим, проверю действующую редакцию по официальным источникам и помогу составить письмо. Можно приложить договор в PDF или DOCX.")),
       h("p", { class: "lg-disc" }, "Не заменяет консультацию юриста по конкретному делу."))); return; }
     try { const c = await api("/api/conversations/" + LG.convId); c.messages.forEach(m => msgs.append(renderMsg(m.role, m.content, m.meta))); msgs.scrollTop = msgs.scrollHeight; } catch (e) { toast(e.message, true); }
   }
@@ -1338,15 +1489,16 @@ async function viewRegs(sel) {
 }
 
 /* ---------- новости ---------- */
-const TOPICS = [["", "Все"], ["lng", "СПГ"], ["tankers", "Танкеры"], ["containers", "Контейнеры"], ["dry", "Сухогрузы"], ["ports", "Порты"], ["arctic", "Арктика"], ["regulation", "Регулирование"]];
-const TOPIC_NAME = Object.fromEntries(TOPICS.filter(t => t[0]));
+const TOPICS_SEA = [["", "Все"], ["lng", "СПГ"], ["tankers", "Танкеры"], ["containers", "Контейнеры"], ["dry", "Сухогрузы"], ["ports", "Порты"], ["arctic", "Арктика"], ["regulation", "Регулирование"]];
+const TOPICS_RAIL = [["", "Все"], ["loading", "Погрузка"], ["tariff", "Тарифы"], ["containers", "Контейнеры"], ["east", "Восток"], ["border", "Погранпереходы"], ["corridors", "Коридоры"], ["rolling", "Подвижной состав"], ["ports", "Порты"]];
+const TOPIC_NAME = Object.fromEntries([...TOPICS_SEA, ...TOPICS_RAIL].filter(t => t[0]));
 // Картинка новости: своя (через кэш сервера) или обложка в цвете темы, если картинки нет или она не загрузилась
 function newsCover(n, cls) {
   const cover = () => h("div", { class: `ncover t-${n.topic || "none"} ${cls}`, "aria-hidden": "true" },
     h("span", { class: "ncover-word" }, TOPIC_NAME[n.topic] || "Судоходство"), h("span", { class: "ncover-src" }, n.source));
   if (!n.img) return cover();
   const box = h("div", { class: `nimg ${cls}` });
-  const img = h("img", { src: "/api/news/img/" + n.id, alt: "", loading: "lazy", decoding: "async", onerror: () => box.replaceWith(cover()), onload: () => box.classList.add("ready") });
+  const img = h("img", { src: cq("/api/news/img/" + n.id), alt: "", loading: "lazy", decoding: "async", onerror: () => box.replaceWith(cover()), onload: () => box.classList.add("ready") });
   box.append(img);
   return box;
 }
@@ -1360,6 +1512,7 @@ async function viewNews() {
   const digestBox = h("div");
   const srcSel = h("select", { class: "inp", style: "width:auto", "aria-label": "Источник", onchange: e => { st.source = e.target.value; load(); } }, h("option", { value: "" }, "Все издания"));
   const q = h("input", { class: "inp nsearch", type: "search", placeholder: "Поиск по заголовкам", "aria-label": "Поиск по заголовкам", onkeydown: e => { if (e.key === "Enter") { st.q = q.value; load(); } } });
+  const TOPICS = isRail() ? TOPICS_RAIL : TOPICS_SEA;
   const chips = TOPICS.map(([k, l]) => h("button", { class: (k === "" ? "on " : "") + "t-" + (k || "all"), onclick: () => { st.topic = k; chips.forEach((c, i) => c.classList.toggle("on", TOPICS[i][0] === k)); load(); } }, h("i", {}), l));
   const dbtn = h("button", { class: "btn", onclick: async () => {
     dbtn.disabled = true; digestBox.replaceChildren(h("div", { class: "digest" }, h("p", {}, "Собираю сводку…")));
@@ -1370,7 +1523,7 @@ async function viewNews() {
   const stamp = h("span", {});
   $main.replaceChildren(h("div", { class: "npage" },
     h("header", { class: "nhead" }, h("div", { class: "nhead-in" },
-      h("div", {}, h("h2", {}, "Новости отрасли"), h("p", {}, "Морские и энергетические издания в одной ленте. ", stamp)), dbtn)),
+      h("div", {}, h("h2", {}, "Новости отрасли"), h("p", {}, ct("newsP", "Морские и энергетические издания в одной ленте. "), stamp)), dbtn)),
     h("div", { class: "nbar" }, h("div", { class: "nbar-in" }, h("div", { class: "nchips", role: "toolbar", "aria-label": "Темы" }, ...chips), h("div", { class: "nfilters" }, srcSel, q))),
     h("div", { class: "nwrap" }, digestBox, list)));
   async function load() {
@@ -1398,14 +1551,14 @@ async function viewNews() {
 /* ---------- знания: методики и опыт сообщества ---------- */
 async function viewKnowledge(tab, id) {
   const box = pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Знания"),
-    h("p", {}, "Методики морской логистики и опыт, которым делятся пользователи. Ассистент опирается на оба раздела."))),
+    h("p", {}, ct("kbP", "Методики морской логистики и опыт, которым делятся пользователи. Ассистент опирается на оба раздела.")))),
     h("div", { class: "utabs", style: "margin-bottom:24px" }, h("button", { class: tab === "kb" ? "on" : "", onclick: () => go("#/knowledge/kb") }, "Методики"),
       h("button", { class: tab === "community" ? "on" : "", onclick: () => go("#/knowledge/community") }, "Опыт сообщества")));
   if (tab === "kb") {
     if (id) {
       box.append(h("button", { class: "btn ghost small", onclick: () => go("#/knowledge/kb") }, "Все методики"));
       try {
-        const r = await fetch("/api/kb/" + id, { credentials: "same-origin" });
+        const r = await fetch(cq("/api/kb/" + id), { credentials: "same-origin" });
         if ((r.headers.get("content-type") || "").includes("application/json")) { const d = await r.json(); box.append(h("div", { class: "doc", style: "margin-top:14px" }, h("div", { class: "bubble", html: md(d.text) }))); }
         else { const b = await r.blob(); box.append(h("p", {}, h("a", { class: "btn", href: URL.createObjectURL(b), download: "document" }, "Скачать документ"))); }
       } catch (e) { box.append(h("div", { class: "err" }, e.message)); }
@@ -1430,7 +1583,7 @@ async function viewKnowledge(tab, id) {
     } catch (e) { box.append(h("div", { class: "err" }, e.message)); }
     return;
   }
-  const q = h("input", { class: "inp", style: "flex:1;max-width:420px", placeholder: "Поиск: перевалка, ледовый класс, демерредж", onkeydown: e => { if (e.key === "Enter") load(); } });
+  const q = h("input", { class: "inp", style: "flex:1;max-width:420px", placeholder: ct("kbSearchPh", "Поиск: перевалка, ледовый класс, демерредж"), onkeydown: e => { if (e.key === "Enter") load(); } });
   const list = h("div", { class: "gallery" });
   box.append(h("div", { class: "row", style: "margin-bottom:16px" }, q, h("button", { class: "btn ghost", onclick: load }, "Найти"), h("span", { style: "flex:1" }), h("button", { class: "btn", onclick: newPost }, "Поделиться опытом")), list);
   async function load() {
@@ -1444,7 +1597,7 @@ async function viewKnowledge(tab, id) {
   load();
 }
 function newPost() {
-  const t = h("input", { class: "inp" }), tags = h("input", { class: "inp", placeholder: "через запятую: СПГ, перевалка, лёд" }),
+  const t = h("input", { class: "inp" }), tags = h("input", { class: "inp", placeholder: ct("tagsPh", "через запятую: СПГ, перевалка, лёд") }),
     b = h("textarea", { class: "inp", rows: 10, placeholder: "Подход, кейс, формула, источник. Поддерживается Markdown. Без конфиденциальных данных." });
   modal("Поделиться опытом", h("div", {}, h("label", { class: "field" }, h("span", {}, "Заголовок"), t), h("label", { class: "field" }, h("span", {}, "Текст"), b), h("label", { class: "field" }, h("span", {}, "Теги"), tags)),
     close => [h("button", { class: "btn ghost", onclick: close }, "Отмена"), h("button", { class: "btn", onclick: async () => {
@@ -1457,7 +1610,21 @@ async function viewAccount() {
   await refreshMe();
   const b = S.me.budget;
   const o = h("input", { class: "inp", type: "password", autocomplete: "current-password" }), n = h("input", { class: "inp", type: "password", autocomplete: "new-password" });
-  pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Кабинет"), h("p", {}, "Логин: " + S.user.login))),
+  const primary = S.user.primary_cab || "sea";
+  const cabRow = c => h("label", { class: "check cabrow" }, h("input", { type: "checkbox", checked: userCabs().includes(c), disabled: c === primary, onchange: async e => {
+    const on = e.target.checked;
+    try {
+      const r = await api("/api/me/cabinets", { method: "PUT", body: { [c]: on } });
+      S.user.cabinets = r.cabinets.join(","); S.user.last_cab = r.last_cab;
+      if (!userCabs().includes(S.cab)) setCab(r.last_cab);
+      toast(on ? `Кабинет «${CAB_NAMES[c]}» включён — переключатель в шапке` : `Кабинет «${CAB_NAMES[c]}» скрыт, его данные сохранены`);
+      renderShell(); route();
+    } catch (x) { e.target.checked = !on; toast(x.message, true); } } }),
+    h("span", {}, h("b", {}, CAB_NAMES[c]), c === primary ? h("small", { class: "srcn" }, "Основной кабинет, выбран при регистрации") : h("small", { class: "srcn" }, c === "rail" ? "Вагоны, тарифы, станции, перевалка ж/д–море" : "Суда, фрахт, порты, перевалка")));
+  pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Аккаунт"), h("p", {}, "Логин: " + S.user.login))),
+    h("div", { class: "sheet cabsheet" }, h("h3", { style: "font-size:22px;margin-bottom:6px" }, "Кабинеты"),
+      h("p", { class: "note", style: "margin-top:0" }, "Кабинеты не пересекаются: у каждого свои проекты, диалоги, расследования, карта, новости и регламенты. Когда включены оба, в шапке появляется переключатель."),
+      cabRow("sea"), cabRow("rail")),
     h("div", { class: "two" },
       h("div", { class: "sheet" }, h("h3", { style: "font-size:22px" }, "Лимит ИИ в этом месяце"),
         h("p", { class: "bignum" }, usd(b.spent) + " из " + usd(b.limit)),
@@ -1489,6 +1656,8 @@ async function viewAdmin() {
   const gl = h("input", { class: "inp", type: "number", step: "1", min: "0", value: s.global_monthly_limit_usd });
   const reg = h("input", { type: "checkbox", checked: s.registration_open });
   const feeds = h("textarea", { class: "inp", rows: 7, style: "font-size:14px" }, (s.news_feeds || []).map(f => f[0] + " | " + f[1]).join("\n"));
+  const feedsRail = h("textarea", { class: "inp", rows: 4, style: "font-size:14px" }, (s.news_feeds_rail || []).map(f => f[0] + " | " + f[1]).join("\n"));
+  const parseFeeds = el => el.value.split("\n").map(l => l.split("|").map(x => x.trim())).filter(x => x.length === 2 && x[1]);
   const testOut = h("span", { class: "note" });
   const bwId = h("input", { class: "inp", autocomplete: "off", value: s.bw_client_id || "", placeholder: "например, you@example.com:lotsman" });
   const bwSecret = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: s.bw_secret_set ? "Задан. Введите новый, чтобы заменить" : "secret из личного кабинета BarentsWatch" });
@@ -1505,7 +1674,7 @@ async function viewAdmin() {
       await api("/api/admin/settings", { method: "PUT", body: { openai_key: key.value || null, aisstream_key: aisKey.value || null,
         bw_client_id: bwId.value.trim(), bw_secret: bwSecret.value || null, vf_key: vfKey.value || null, vf_month_limit: +vfLim.value, fleet_default_quota: +fq.value,
         user_monthly_limit_usd: +ul.value, global_monthly_limit_usd: +gl.value, registration_open: reg.checked,
-        news_feeds: feeds.value.split("\n").map(l => l.split("|").map(x => x.trim())).filter(x => x.length === 2 && x[1]),
+        news_feeds: parseFeeds(feeds), news_feeds_rail: parseFeeds(feedsRail),
         models: { sol: { ...s.models.sol, id: fs.id.value, in: +fs.in.value, cached: +fs.cached.value, out: +fs.out.value }, astra: { ...s.models.astra, id: fa.id.value, in: +fa.in.value, cached: +fa.cached.value, out: +fa.out.value } } } });
       toast("Сохранено"); refreshMe(); viewAdmin();
     } catch (e) { toast(e.message, true); }
@@ -1523,7 +1692,8 @@ async function viewAdmin() {
       h("label", { class: "field" }, h("span", {}, "BarentsWatch (Норвегия, бесплатно): client_id"), bwId),
       h("label", { class: "field" }, h("span", {}, "BarentsWatch: client secret. Хранится зашифрованным"), bwSecret),
       h("label", { class: "field" }, h("span", {}, "aisstream.io (если ключ уже есть; новые не выдают)"), aisKey),
-      h("label", { class: "field" }, h("span", {}, "Источники новостей (RSS), по одному в строке: Название | адрес"), feeds),
+      h("label", { class: "field" }, h("span", {}, "Новости кабинета «Море» (RSS), по одному в строке: Название | адрес"), feeds),
+      h("label", { class: "field" }, h("span", {}, "Новости кабинета «Ж/д» (RSS), в том же формате"), feedsRail),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: save }, "Сохранить"),
         h("button", { class: "btn ghost", onclick: async () => { const r = await api("/api/admin/news/refresh", { method: "POST" }); toast("Лента обновлена, обработано записей: " + r.added); } }, "Обновить ленту сейчас")))));
   const vb = s.vf_balance, vs = s.vf_status;
@@ -1538,10 +1708,10 @@ async function viewAdmin() {
     h("div", { class: "sheet" }, h("table", { class: "list" }, h("tr", {}, h("th", {}, ""), h("th", {}, "ID модели"), h("th", {}, "Вход"), h("th", {}, "Кэш"), h("th", {}, "Выход")), rs, ra),
       h("p", { class: "note", style: "margin-bottom:0" }, "Цены нужны для учёта лимитов. Когда выйдут новые модели, достаточно поменять ID и цены и нажать «Сохранить» выше.")));
   const kbList = h("div"), kbFile = h("input", { type: "file", multiple: true, accept: ".md,.txt,.pdf,.docx,.json,.csv" }), kbSt = h("span", { class: "note" });
-  box.append(h("div", { class: "section-title" }, "База методик"),
+  box.append(h("div", { class: "section-title" }, `База методик кабинета «${CAB_NAMES[S.cab]}»`),
     h("div", { class: "sheet" }, h("div", { class: "row" }, kbFile, h("button", { class: "btn", onclick: async () => {
       for (const f of kbFile.files) { kbSt.textContent = "Загружаю " + f.name + "…"; const fd = new FormData(); fd.append("file", f);
-        try { await api("/api/admin/kb", { method: "POST", body: fd }); } catch (e) { toast(f.name + ": " + e.message, true); } }
+        try { await api("/api/admin/kb?domain=" + S.cab, { method: "POST", body: fd }); } catch (e) { toast(f.name + ": " + e.message, true); } }
       kbSt.textContent = "Готово"; kbFile.value = ""; loadKb(); } }, "Загрузить"), kbSt), h("div", { style: "margin-top:12px" }, kbList)));
   async function loadKb() {
     const rows = await api("/api/kb");
@@ -1555,18 +1725,21 @@ async function viewAdmin() {
     title: h("input", { class: "inp", placeholder: "Название документа" }), issuer: h("input", { class: "inp", placeholder: "Кто принял (IMO, Минтранс, порт…)" }),
     ref: h("input", { class: "inp", placeholder: "Номер и дата" }), url: h("input", { class: "inp", placeholder: "https://… официальный источник" }),
     tags: h("input", { class: "inp", placeholder: "Теги через запятую" }), summary: h("textarea", { class: "inp", rows: 3, placeholder: "Суть своими словами: что регулирует и кому важно" }) };
-  box.append(h("div", { class: "section-title" }, "Регламенты: добавить документ"),
+  box.append(h("div", { class: "section-title" }, `Регламенты кабинета «${CAB_NAMES[S.cab]}»: добавить документ`),
     h("div", { class: "sheet" }, h("div", { class: "two", style: "gap:10px" }, rf.cat, rf.title, rf.issuer, rf.ref, rf.url, rf.tags), h("div", { style: "margin-top:10px" }, rf.summary),
       h("p", { class: "note" }, "Указывайте ссылку на официальный источник. Полные тексты, защищённые авторским правом (IMO, BIMCO), не загружайте — достаточно ссылки и пересказа. Файлы для поиска юристом загружайте в «Базу методик» выше."),
-      h("button", { class: "btn", onclick: async () => { try { await api("/api/admin/regs", { method: "POST", body: Object.fromEntries(Object.entries(rf).map(([k, el]) => [k, el.value || null])) }); REGS = null; toast("Документ добавлен в каталог"); viewAdmin(); } catch (e) { toast(e.message, true); } } }, "Добавить в каталог")));
+      h("button", { class: "btn", onclick: async () => { try { await api("/api/admin/regs", { method: "POST", body: { ...Object.fromEntries(Object.entries(rf).map(([k, el]) => [k, el.value || null])), domain: S.cab } }); REGS = null; toast("Документ добавлен в каталог"); viewAdmin(); } catch (e) { toast(e.message, true); } } }, "Добавить в каталог")));
   const users = await api("/api/admin/users");
   box.append(h("div", { class: "section-title" }, "Пользователи"),
-    h("table", { class: "list" }, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Роль"), h("th", {}, "Расход за месяц"), h("th", {}, "Свой лимит, $"), h("th", {}, "Судов"), h("th", {}, "")),
+    h("table", { class: "list" }, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Роль"), h("th", {}, "Расход за месяц"), h("th", {}, "Свой лимит, $"), h("th", {}, "Судов"), h("th", {}, "Кабинеты"), h("th", {}, "")),
       ...users.map(x => { const lim = h("input", { type: "number", step: "0.5", placeholder: "общий", value: x.monthly_limit_usd ?? "" });
         const fql = h("input", { type: "number", min: 0, max: 1000, placeholder: "общий", value: x.fleet_quota ?? "" });
-        return h("tr", {}, h("td", {}, x.login), h("td", {}, x.role === "admin" ? "админ" : "пользователь"), h("td", {}, usd(x.spent_month)), h("td", {}, lim), h("td", {}, fql),
+        const xc = String(x.cabinets || "sea").split(","), xp = x.primary_cab || "sea";
+        const cb = Object.fromEntries(Object.keys(CAB_NAMES).map(c => [c, h("input", { type: "checkbox", checked: xc.includes(c), disabled: c === xp, title: c === xp ? "Основной кабинет" : "" })]));
+        const cabCell = h("div", { class: "row", style: "gap:10px;flex-wrap:nowrap" }, ...Object.keys(CAB_NAMES).map(c => h("label", { class: "row", style: "gap:4px;flex-wrap:nowrap" }, cb[c], CAB_NAMES[c] + (c === xp ? "*" : ""))));
+        return h("tr", {}, h("td", {}, x.login), h("td", {}, x.role === "admin" ? "админ" : "пользователь"), h("td", {}, usd(x.spent_month)), h("td", {}, lim), h("td", {}, fql), h("td", {}, cabCell),
           h("td", {}, h("div", { class: "row" },
-            h("button", { class: "btn ghost small", onclick: async () => { await api("/api/admin/users/" + x.id, { method: "PUT", body: { monthly_limit_usd: lim.value === "" ? -1 : +lim.value, fleet_quota: fql.value === "" ? -1 : +fql.value } }); toast("Лимиты сохранены"); } }, "Сохранить"),
+            h("button", { class: "btn ghost small", onclick: async () => { await api("/api/admin/users/" + x.id, { method: "PUT", body: { monthly_limit_usd: lim.value === "" ? -1 : +lim.value, fleet_quota: fql.value === "" ? -1 : +fql.value, cabinets: Object.keys(cb).filter(c => cb[c].checked) } }); toast("Сохранено"); } }, "Сохранить"),
             h("button", { class: "btn ghost small", onclick: () => renameUser(x) }, "Сменить логин"),
             h("button", { class: "btn ghost small", onclick: () => resetPw(x) }, "Новый пароль"),
             x.id !== S.user.id ? h("button", { class: "btn ghost small", onclick: async () => { await api("/api/admin/users/" + x.id, { method: "PUT", body: { disabled: !x.disabled } }); viewAdmin(); } }, x.disabled ? "Разблокировать" : "Заблокировать") : null))); })));

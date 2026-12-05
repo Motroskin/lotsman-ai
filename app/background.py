@@ -24,13 +24,18 @@ DEFAULT_FEEDS = [
     ["S&P Global — Shipping", "https://www.spglobal.com/energy/en/rss/shipping"],
     ["PortNews", "https://portnews.ru/rss/"],
 ]
+DEFAULT_FEEDS_RAIL = [
+    ["Vgudok", "https://vgudok.com/rss.xml"],
+    ["RailFreight.com", "https://www.railfreight.com/feed/"],
+    ["Railway Gazette International", "https://www.railwaygazette.com/rss"],
+]
 NEWS_EVERY = 30 * 60
 _lock_file = None
 
 
-def feeds():
-    f = db.get_setting("news_feeds")
-    return f if isinstance(f, list) and f else DEFAULT_FEEDS
+def feeds(dom="sea"):
+    f = db.get_setting("news_feeds" if dom == "sea" else f"news_feeds_{dom}")
+    return f if isinstance(f, list) and f else (DEFAULT_FEEDS if dom == "sea" else DEFAULT_FEEDS_RAIL)
 
 
 def _clean(text, limit=320):
@@ -169,7 +174,7 @@ def news_images_once(limit=60):
 def fetch_news_once():
     import feedparser
     added = 0
-    for name, url in feeds():
+    for dom, name, url in [("sea", n, u) for n, u in feeds("sea")] + [("rail", n, u) for n, u in feeds("rail")]:
         try:
             d = feedparser.parse(url, agent="LotsmanBot/1.0 (+https://lotsmanai.com)")
         except Exception:
@@ -184,8 +189,8 @@ def fetch_news_once():
             pub = calendar.timegm(t) if t else time.time()
             try:
                 img = _entry_image(e)
-                db.run("INSERT OR IGNORE INTO news(guid,source,title,link,summary,published,fetched,image) VALUES(?,?,?,?,?,?,?,?)",
-                       (guid[:500], name, title, link[:1000], _clean(e.get("summary")), pub, time.time(), img and img[:1000]))
+                db.run("INSERT OR IGNORE INTO news(guid,source,title,link,summary,published,fetched,image,domain) VALUES(?,?,?,?,?,?,?,?,?)",
+                       (guid[:500], name, title, link[:1000], _clean(e.get("summary")), pub, time.time(), img and img[:1000], dom))
                 if img:
                     db.run("UPDATE news SET image=? WHERE guid=? AND (image IS NULL OR image='')", (img[:1000], guid[:500]))
                 added += 1
@@ -658,37 +663,38 @@ def _ais_loop():
             time.sleep(30)
 
 
-KB_SEED_DIR = os.path.join(os.path.dirname(__file__), "kb_seed")
+KB_SEED_DIRS = {"sea": os.path.join(os.path.dirname(__file__), "kb_seed"),
+                "rail": os.path.join(os.path.dirname(__file__), "kb_seed_rail")}
 
 
 def seed_kb_once():
-    """Загружает документы базы методик из репозитория, если их ещё нет (нужен ключ OpenAI)."""
+    """Загружает документы базы методик каждого кабинета из репозитория, если их ещё нет (нужен ключ OpenAI)."""
     import io
     import secrets as _s
     if not db.get_setting("openai_key_enc"):
         return 0
     from . import ai
-    have = {r["filename"] for r in db.q("SELECT filename FROM kb_files")}
-    todo = sorted(f for f in os.listdir(KB_SEED_DIR) if f.endswith(".md") and f not in have)
-    if not todo:
-        return 0
-    cl = ai.client()
-    vs = db.get_setting("vector_store_id")
-    if not vs:
-        vs = cl.vector_stores.create(name="Lotsman knowledge base").id
-        db.set_setting("vector_store_id", vs)
-    kb_dir = os.path.join(db.DATA_DIR, "kb")
-    os.makedirs(kb_dir, exist_ok=True)
     n = 0
-    for name in todo:
-        data = open(os.path.join(KB_SEED_DIR, name), "rb").read()
-        f = cl.files.create(file=(name, io.BytesIO(data)), purpose="assistants")
-        cl.vector_stores.files.create(vector_store_id=vs, file_id=f.id)
-        path = os.path.join(kb_dir, f"{_s.token_hex(6)}_{re.sub(r'[^\w.\- ]', '_', name)}")
-        open(path, "wb").write(data)
-        db.run("INSERT INTO kb_files(filename,openai_file_id,local_path,size,created_at) VALUES(?,?,?,?,?)",
-               (name, f.id, path, len(data), time.time()))
-        n += 1
+    for dom, seed_dir in KB_SEED_DIRS.items():
+        if not os.path.isdir(seed_dir):
+            continue
+        have = {r["filename"] for r in db.q("SELECT filename FROM kb_files WHERE domain=?", (dom,))}
+        todo = sorted(f for f in os.listdir(seed_dir) if f.endswith(".md") and f not in have)
+        if not todo:
+            continue
+        cl = ai.client()
+        vs = ai.vector_store(dom, create=True)
+        kb_dir = os.path.join(db.DATA_DIR, "kb")
+        os.makedirs(kb_dir, exist_ok=True)
+        for name in todo:
+            data = open(os.path.join(seed_dir, name), "rb").read()
+            f = cl.files.create(file=(name, io.BytesIO(data)), purpose="assistants")
+            cl.vector_stores.files.create(vector_store_id=vs, file_id=f.id)
+            path = os.path.join(kb_dir, f"{_s.token_hex(6)}_{re.sub(r'[^\w.\- ]', '_', name)}")
+            open(path, "wb").write(data)
+            db.run("INSERT INTO kb_files(filename,openai_file_id,local_path,size,created_at,domain) VALUES(?,?,?,?,?,?)",
+                   (name, f.id, path, len(data), time.time(), dom))
+            n += 1
     return n
 
 

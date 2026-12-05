@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, background, boards, db, security
+from . import ai, background, boards, cabinets, db, security
 
 BASE = Path(__file__).parent
 STATIC = BASE / "static"
@@ -32,7 +32,7 @@ def _start_background():
     background.start()
 
 MAIN_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: https://tile.openstreetmap.org https://gibs.earthdata.nasa.gov; font-src 'self' data:; "
+            "img-src 'self' data: blob: https://tile.openstreetmap.org https://gibs.earthdata.nasa.gov https://tiles.openrailwaymap.org; font-src 'self' data:; "
             "connect-src 'self'; frame-src 'self'; "
             "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
 SANDBOX_CSP = ("sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; form-action 'none'; "
@@ -74,8 +74,14 @@ def admin_user(u=Depends(current_user)):
     return u
 
 
+cab_user, sea_user = cabinets.make_deps(current_user)
+
+
 def public_user(u):
-    return {"id": u["id"], "login": u["email"], "name": u["name"], "role": u["role"]}
+    cabs = cabinets.user_cabs(u)
+    return {"id": u["id"], "login": u["email"], "name": u["name"], "role": u["role"], "cabinets": cabs,
+            "primary_cab": u.get("primary_cab") or "sea",
+            "last_cab": u.get("last_cab") if u.get("last_cab") in cabs else (u.get("primary_cab") or "sea")}
 
 
 def set_cookie(resp: Response, token: str):
@@ -95,6 +101,7 @@ class Creds(BaseModel):
     login: str = Field(max_length=64)
     password: str = Field(max_length=200)
     token: str = Field(default="", max_length=200)
+    cabinet: str = Field(default="sea", max_length=10)
 
 
 def _validate_new(c: Creds):
@@ -143,8 +150,9 @@ def register(c: Creds, request: Request, response: Response):
     if not security.register_limiter.allow(client_ip(request)):
         raise HTTPException(429, "Слишком много регистраций с вашего адреса, попробуйте позже")
     login = _validate_new(c)
-    uid = db.run("INSERT INTO users(email,name,pw_hash,created_at) VALUES(?,?,?,?)",
-                 (login, login, security.hash_password(c.password), db.now()))
+    cab = c.cabinet if c.cabinet in cabinets.CABS else "sea"
+    uid = db.run("INSERT INTO users(email,name,pw_hash,created_at,cabinets,primary_cab,last_cab) VALUES(?,?,?,?,?,?,?)",
+                 (login, login, security.hash_password(c.password), db.now(), cab, cab, cab))
     set_cookie(response, security.create_session(uid))
     return {"ok": True}
 
@@ -186,28 +194,71 @@ def change_password(p: PwChange, u=Depends(current_user)):
 def me(u=Depends(current_user)):
     return {"user": public_user(u), "budget": ai.budget_status(u),
             "models": {k: v["label"] for k, v in ai.models().items()},
-            "kb_ready": bool(db.get_setting("vector_store_id")),
+            "kb_ready": {c: bool(db.get_setting(ai.vs_key(c))) for c in cabinets.user_cabs(u)},
             "ai_ready": bool(db.get_setting("openai_key_enc")), "fleet_quota": fleet_quota(u)}
+
+
+class CabsIn(BaseModel):
+    sea: bool | None = None
+    rail: bool | None = None
+
+
+@app.put("/api/me/cabinets")
+def me_cabinets(b: CabsIn, u=Depends(current_user)):
+    """Подключить или отключить второй кабинет. Основной (выбранный при регистрации) отключить нельзя."""
+    cur = set(cabinets.user_cabs(u))
+    for c in cabinets.CABS:
+        v = getattr(b, c)
+        if v is True:
+            cur.add(c)
+        elif v is False:
+            if c == (u.get("primary_cab") or "sea"):
+                raise HTTPException(400, "Основной кабинет отключить нельзя")
+            cur.discard(c)
+    val = ",".join(c for c in cabinets.CABS if c in cur)
+    last = u.get("last_cab") if u.get("last_cab") in cur else (u.get("primary_cab") or "sea")
+    db.run("UPDATE users SET cabinets=?, last_cab=? WHERE id=?", (val, last, u["id"]))
+    return {"cabinets": val.split(","), "last_cab": last}
+
+
+class LastCab(BaseModel):
+    cab: str = Field(max_length=10)
+
+
+@app.put("/api/me/last-cabinet")
+def me_last_cab(b: LastCab, u=Depends(current_user)):
+    if b.cab not in cabinets.user_cabs(u):
+        raise HTTPException(403, "Этот кабинет у вас не подключён")
+    db.run("UPDATE users SET last_cab=? WHERE id=?", (b.cab, u["id"]))
+    return {"ok": True}
 
 
 # ---------- диалоги ----------
 
 @app.get("/api/conversations")
-def conversations(mode: str = "main", u=Depends(current_user)):
-    return db.q("SELECT id,title,model,updated_at FROM conversations WHERE user_id=? AND mode=? ORDER BY updated_at DESC LIMIT 200",
-                (u["id"], mode if mode in ("legal", "scen") else "main"))
+def conversations(mode: str = "main", u=Depends(cab_user)):
+    return db.q("SELECT id,title,model,updated_at FROM conversations WHERE user_id=? AND domain=? AND mode=? "
+                "ORDER BY updated_at DESC LIMIT 200", (u["id"], u["_cab"], mode if mode in ("legal", "scen") else "main"))
 
 
 # ---------- регламенты ----------
 
-REGS_DIR = Path(__file__).parent / "regs"
-REG_CATS = {"intl": "Международные конвенции", "ru": "Россия: законы и порты", "sanctions": "Санкции",
-            "cp": "Чартеры (TCP / VCP)", "ports": "Порты мира", "ops": "Эксплуатация судов"}
+REGS_DIRS = {"sea": Path(__file__).parent / "regs", "rail": Path(__file__).parent / "regs" / "rail"}
+REG_CATS = {"sea": {"intl": "Международные конвенции", "ru": "Россия: законы и порты", "sanctions": "Санкции",
+                    "cp": "Чартеры (TCP / VCP)", "ports": "Порты мира", "ops": "Эксплуатация судов"},
+            "rail": {"ru": "Россия: законы и правила", "tariff": "Тарифы и плата", "intl": "Международные перевозки",
+                     "danger": "Опасные грузы", "ops": "Эксплуатация и вагоны"}}
+REGS_CHECKED = {"sea": "05.12.2026", "rail": "05.12.2026"}
 
 
-def _templates():
+def _catalog(dom):
+    f = REGS_DIRS[dom] / "catalog.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
+
+
+def _templates(dom="sea"):
     out = []
-    for f in sorted((REGS_DIR / "templates").glob("*.md")):
+    for f in sorted((REGS_DIRS[dom] / "templates").glob("*.md")):
         raw = f.read_text(encoding="utf-8")
         meta, body = {}, raw
         m = re.match(r"^---\n(.*?)\n---\n(.*)$", raw, re.S)
@@ -223,19 +274,20 @@ def _templates():
 
 
 @app.get("/api/regs")
-def regs(u=Depends(current_user)):
-    cat = json.loads((REGS_DIR / "catalog.json").read_text(encoding="utf-8"))
-    for r in db.q("SELECT * FROM regs ORDER BY id"):
+def regs(u=Depends(cab_user)):
+    dom = u["_cab"]
+    cat = _catalog(dom)
+    for r in db.q("SELECT * FROM regs WHERE domain=? ORDER BY id", (dom,)):
         cat.append({"id": f"c{r['id']}", "cat": r["cat"], "title": r["title"], "issuer": r["issuer"], "ref": r["ref"],
                     "url": r["url"], "tags": [t.strip() for t in (r["tags"] or "").split(",") if t.strip()],
                     "summary": r["summary"], "custom": True})
-    return {"cats": REG_CATS, "items": cat, "checked": "05.12.2026",
-            "templates": [{k: t[k] for k in ("id", "title", "audience", "lang", "desc")} for t in _templates()]}
+    return {"cats": REG_CATS[dom], "items": cat, "checked": REGS_CHECKED[dom],
+            "templates": [{k: t[k] for k in ("id", "title", "audience", "lang", "desc")} for t in _templates(dom)]}
 
 
 @app.get("/api/regs/template/{tid}")
-def reg_template(tid: str, u=Depends(current_user)):
-    t = next((t for t in _templates() if t["id"] == tid), None)
+def reg_template(tid: str, u=Depends(cab_user)):
+    t = next((t for t in _templates(u["_cab"]) if t["id"] == tid), None)
     if not t:
         raise HTTPException(404)
     return t
@@ -299,8 +351,8 @@ def md_to_docx(title, body):
 
 
 @app.get("/api/regs/template/{tid}/docx")
-def reg_template_docx(tid: str, u=Depends(current_user)):
-    t = next((t for t in _templates() if t["id"] == tid), None)
+def reg_template_docx(tid: str, u=Depends(cab_user)):
+    t = next((t for t in _templates(u["_cab"]) if t["id"] == tid), None)
     if not t:
         raise HTTPException(404)
     return md_to_docx(t["title"], t["body"])
@@ -329,15 +381,16 @@ class BoardPut(BaseModel):
 
 
 def own_board(bid, u):
-    b = boards.load(bid, u["id"])
+    b = boards.load(bid, u["id"], u["_cab"])
     if not b:
         raise HTTPException(404, "Доска не найдена")
     return b
 
 
 @app.get("/api/boards")
-def boards_list(u=Depends(current_user)):
-    rows = db.q("SELECT id,title,question,data,updated_at FROM boards WHERE user_id=? ORDER BY updated_at DESC LIMIT 200", (u["id"],))
+def boards_list(u=Depends(cab_user)):
+    rows = db.q("SELECT id,title,question,data,updated_at FROM boards WHERE user_id=? AND domain=? ORDER BY updated_at DESC LIMIT 200",
+                (u["id"], u["_cab"]))
     for r in rows:
         try:
             d = json.loads(r.pop("data") or "{}")
@@ -350,34 +403,36 @@ def boards_list(u=Depends(current_user)):
 
 
 @app.post("/api/boards")
-def board_create(body: BoardIn, u=Depends(current_user)):
+def board_create(body: BoardIn, u=Depends(cab_user)):
     q = body.question.strip()
     title = (body.title.strip() or ai.title_for(q) if q else body.title.strip()) or "Новое расследование"
     data = boards.empty()
     if q:
         boards.op_add(data, [{"kind": "question", "title": q[:300], "text": ""}])
-    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                 (u["id"], title[:200], q or None, json.dumps(data, ensure_ascii=False), db.now(), db.now()))
+    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at,domain) VALUES(?,?,?,?,?,?,?)",
+                 (u["id"], title[:200], q or None, json.dumps(data, ensure_ascii=False), db.now(), db.now(), u["_cab"]))
     return {"id": bid}
 
 
 SCEN_SEED_DIR = Path(__file__).parent / "scen_seed"
 
 
-def _scen_examples():
+def _scen_examples(dom="sea"):
     out = []
     for f in sorted(SCEN_SEED_DIR.glob("*.json")):
         try:
-            out.append(json.loads(f.read_text(encoding="utf-8")))
+            e = json.loads(f.read_text(encoding="utf-8"))
+            if e.get("domain", "sea") == dom:
+                out.append(e)
         except Exception:
             continue
     return out
 
 
 @app.get("/api/boards/examples")
-def board_examples(u=Depends(current_user)):
+def board_examples(u=Depends(cab_user)):
     res = []
-    for e in _scen_examples():
+    for e in _scen_examples(u["_cab"]):
         cards = e["data"]["cards"]
         res.append({"slug": e["slug"], "title": e["title"], "question": e.get("question"), "about": e.get("about"),
                     "counts": {k: sum(1 for c in cards if c.get("kind") == k) for k in boards.KINDS},
@@ -386,31 +441,31 @@ def board_examples(u=Depends(current_user)):
 
 
 @app.post("/api/boards/examples/{slug}")
-def board_from_example(slug: str, u=Depends(current_user)):
-    e = next((x for x in _scen_examples() if x["slug"] == slug), None)
+def board_from_example(slug: str, u=Depends(cab_user)):
+    e = next((x for x in _scen_examples(u["_cab"]) if x["slug"] == slug), None)
     if not e:
         raise HTTPException(404, "Пример не найден")
     data = json.loads(json.dumps(e["data"]))
     for c in data["cards"]:   # «seed:Название» → номер опубликованной программы библиотеки
         ref = c.get("tool_ref") or ""
         if ref.startswith("seed:"):
-            p = db.one("SELECT id FROM programs WHERE title=? AND shared=1 ORDER BY id LIMIT 1", (ref[5:],))
+            p = db.one("SELECT id FROM programs WHERE title=? AND shared=1 AND domain=? ORDER BY id LIMIT 1", (ref[5:], u["_cab"]))
             c["tool_ref"] = f"u{p['id']}" if p else None
     data = boards.clean_board(data)
-    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                 (u["id"], e["title"][:200], e.get("question"), json.dumps(data, ensure_ascii=False), db.now(), db.now()))
+    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at,domain) VALUES(?,?,?,?,?,?,?)",
+                 (u["id"], e["title"][:200], e.get("question"), json.dumps(data, ensure_ascii=False), db.now(), db.now(), u["_cab"]))
     return {"id": bid}
 
 
 @app.get("/api/boards/{bid}")
-def board_get(bid: int, u=Depends(current_user)):
+def board_get(bid: int, u=Depends(cab_user)):
     b = own_board(bid, u)
     return {"id": b["id"], "title": b["title"], "question": b["question"], "data": b["data"], "conv_id": b["conv_id"],
             "kinds": boards.KINDS, "relations": boards.RELATIONS, "updated_at": b["updated_at"]}
 
 
 @app.put("/api/boards/{bid}")
-def board_put(bid: int, body: BoardPut, u=Depends(current_user)):
+def board_put(bid: int, body: BoardPut, u=Depends(cab_user)):
     own_board(bid, u)
     if body.title is not None and body.title.strip():
         db.run("UPDATE boards SET title=?, updated_at=? WHERE id=?", (body.title.strip()[:200], db.now(), bid))
@@ -420,7 +475,7 @@ def board_put(bid: int, body: BoardPut, u=Depends(current_user)):
 
 
 @app.delete("/api/boards/{bid}")
-def board_delete(bid: int, u=Depends(current_user)):
+def board_delete(bid: int, u=Depends(cab_user)):
     b = own_board(bid, u)
     db.run("DELETE FROM boards WHERE id=?", (bid,))
     if b["conv_id"]:
@@ -430,14 +485,14 @@ def board_delete(bid: int, u=Depends(current_user)):
 
 
 @app.post("/api/boards/{bid}/reset-chat")
-def board_reset_chat(bid: int, u=Depends(current_user)):
+def board_reset_chat(bid: int, u=Depends(cab_user)):
     own_board(bid, u)
     db.run("UPDATE boards SET conv_id=NULL WHERE id=?", (bid,))
     return {"ok": True}
 
 
 @app.get("/api/boards/{bid}/canvas")
-def board_canvas(bid: int, u=Depends(current_user)):
+def board_canvas(bid: int, u=Depends(cab_user)):
     b = own_board(bid, u)
     from urllib.parse import quote
     name = re.sub(r"[^\w .,()-]+", "", b["title"]).strip()[:80] or "board"
@@ -446,7 +501,7 @@ def board_canvas(bid: int, u=Depends(current_user)):
 
 
 @app.post("/api/boards/import")
-async def board_import(file: UploadFile = File(...), u=Depends(current_user)):
+async def board_import(file: UploadFile = File(...), u=Depends(cab_user)):
     raw = await file.read(5_000_001)
     if len(raw) > 5_000_000:
         raise HTTPException(413, "Файл больше 5 МБ")
@@ -456,8 +511,8 @@ async def board_import(file: UploadFile = File(...), u=Depends(current_user)):
         raise HTTPException(400, "Это не файл Obsidian Canvas (.canvas)")
     title = Path(file.filename or "Доска").stem[:200] or "Доска"
     q = next((c["title"] for c in data["cards"] if c["kind"] == "question"), None)
-    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                 (u["id"], title, q, json.dumps(data, ensure_ascii=False), db.now(), db.now()))
+    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at,domain) VALUES(?,?,?,?,?,?,?)",
+                 (u["id"], title, q, json.dumps(data, ensure_ascii=False), db.now(), db.now(), u["_cab"]))
     return {"id": bid}
 
 
@@ -469,16 +524,17 @@ class RegIn(BaseModel):
     url: str | None = Field(default=None, max_length=600)
     tags: str | None = Field(default=None, max_length=300)
     summary: str | None = Field(default=None, max_length=4000)
+    domain: str = Field(default="sea", max_length=10)
 
 
 @app.post("/api/admin/regs")
 def reg_add(b: RegIn, u=Depends(admin_user)):
-    if b.cat not in REG_CATS:
+    if b.domain not in cabinets.CABS or b.cat not in REG_CATS[b.domain]:
         raise HTTPException(400, "Неизвестный раздел")
     if b.url and not b.url.startswith(("https://", "http://")):
         raise HTTPException(400, "Ссылка должна начинаться с https://")
-    rid = db.run("INSERT INTO regs(cat,title,issuer,ref,url,tags,summary,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                 (b.cat, b.title.strip(), b.issuer, b.ref, b.url, b.tags, b.summary, db.now()))
+    rid = db.run("INSERT INTO regs(cat,title,issuer,ref,url,tags,summary,created_at,domain) VALUES(?,?,?,?,?,?,?,?,?)",
+                 (b.cat, b.title.strip(), b.issuer, b.ref, b.url, b.tags, b.summary, db.now(), b.domain))
     return {"ok": True, "id": rid}
 
 
@@ -489,14 +545,14 @@ def reg_del(rid: int, u=Depends(admin_user)):
 
 
 def own_conv(cid, u):
-    c = db.one("SELECT * FROM conversations WHERE id=? AND user_id=?", (cid, u["id"]))
+    c = db.one("SELECT * FROM conversations WHERE id=? AND user_id=? AND domain=?", (cid, u["id"], u["_cab"]))
     if not c:
         raise HTTPException(404, "Диалог не найден")
     return c
 
 
 @app.get("/api/conversations/{cid}")
-def conversation(cid: int, u=Depends(current_user)):
+def conversation(cid: int, u=Depends(cab_user)):
     c = own_conv(cid, u)
     msgs = db.q("SELECT role,content,meta,created_at FROM messages WHERE conv_id=? ORDER BY id", (cid,))
     for m in msgs:
@@ -509,21 +565,21 @@ class Rename(BaseModel):
 
 
 @app.put("/api/conversations/{cid}")
-def rename(cid: int, r: Rename, u=Depends(current_user)):
+def rename(cid: int, r: Rename, u=Depends(cab_user)):
     own_conv(cid, u)
     db.run("UPDATE conversations SET title=? WHERE id=?", (r.title.strip() or "Диалог", cid))
     return {"ok": True}
 
 
 @app.delete("/api/conversations/{cid}")
-def delete_conv(cid: int, u=Depends(current_user)):
+def delete_conv(cid: int, u=Depends(cab_user)):
     own_conv(cid, u)
     db.run("DELETE FROM conversations WHERE id=?", (cid,))
     return {"ok": True}
 
 
 @app.post("/api/upload")
-async def upload(file: UploadFile = File(...), u=Depends(current_user)):
+async def upload(file: UploadFile = File(...), u=Depends(cab_user)):
     name = Path(file.filename or "file").name[:150]
     ext = Path(name).suffix.lower()
     if ext not in ALLOWED_EXT:
@@ -536,7 +592,7 @@ async def upload(file: UploadFile = File(...), u=Depends(current_user)):
         mime = "application/pdf"
     up_dir = Path(db.DATA_DIR) / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
-    local = up_dir / f"u{u['id']}_{secrets.token_hex(6)}{ext}"
+    local = up_dir / f"u{u['id']}{ai.cab_tag(u)}_{secrets.token_hex(6)}{ext}"
     local.write_bytes(data)
     fid = ""
     if mime.startswith("image/") or ext == ".pdf":  # картинки и PDF смотрит модель; таблицы считает сервер
@@ -546,15 +602,15 @@ async def upload(file: UploadFile = File(...), u=Depends(current_user)):
         except Exception as e:
             local.unlink(missing_ok=True)
             raise HTTPException(502, ai.friendly_error(e))
-    uid = db.run("INSERT INTO uploads(user_id,openai_file_id,filename,mime,size,created_at,local_path) VALUES(?,?,?,?,?,?,?)",
-                 (u["id"], fid, name, mime, len(data), db.now(), str(local)))
+    uid = db.run("INSERT INTO uploads(user_id,openai_file_id,filename,mime,size,created_at,local_path,domain) VALUES(?,?,?,?,?,?,?,?)",
+                 (u["id"], fid, name, mime, len(data), db.now(), str(local), u["_cab"]))
     return {"id": uid, "filename": name, "mime": mime}
 
 
 @app.get("/api/file/{name}")
-def local_file(name: str, u=Depends(current_user)):
-    m = re.fullmatch(r"u(\d+)_[0-9a-f]{12}_[\w.\- ()]+", name)
-    if not m or (int(m.group(1)) != u["id"] and u["role"] != "admin"):
+def local_file(name: str, u=Depends(cab_user)):
+    m = re.fullmatch(r"u(\d+)(r?)_[0-9a-f]{12}_[\w.\- ()]+", name)
+    if not m or (int(m.group(1)) != u["id"] and u["role"] != "admin") or (m.group(2) == "r") != (u["_cab"] == "rail"):
         raise HTTPException(404)
     path = Path(db.DATA_DIR) / "files" / name
     if not path.exists():
@@ -583,10 +639,10 @@ def sse(obj):
 
 
 @app.post("/api/chat")
-def chat(body: ChatIn, u=Depends(current_user)):
+def chat(body: ChatIn, u=Depends(cab_user)):
     board = None
     if body.board_id:
-        board = db.one("SELECT id,title,conv_id FROM boards WHERE id=? AND user_id=?", (body.board_id, u["id"]))
+        board = db.one("SELECT id,title,conv_id FROM boards WHERE id=? AND user_id=? AND domain=?", (body.board_id, u["id"], u["_cab"]))
         if not board:
             raise HTTPException(404, "Доска не найдена")
         if not body.conv_id and board["conv_id"]:
@@ -596,14 +652,14 @@ def chat(body: ChatIn, u=Depends(current_user)):
     else:
         mode = body.mode if body.mode in ("legal", "scen") else "main"
         title = ("Доска: " + board["title"])[:120] if board else ai.title_for(body.text)
-        cid = db.run("INSERT INTO conversations(user_id,title,model,mode,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                     (u["id"], title, body.model, mode, db.now(), db.now()))
+        cid = db.run("INSERT INTO conversations(user_id,title,model,mode,created_at,updated_at,domain) VALUES(?,?,?,?,?,?,?)",
+                     (u["id"], title, body.model, mode, db.now(), db.now(), u["_cab"]))
         conv = own_conv(cid, u)
         if board:
             db.run("UPDATE boards SET conv_id=? WHERE id=?", (cid, board["id"]))
     atts = []
     for aid in body.attachments[:10]:
-        a = db.one("SELECT * FROM uploads WHERE id=? AND user_id=?", (aid, u["id"]))
+        a = db.one("SELECT * FROM uploads WHERE id=? AND user_id=? AND domain=?", (aid, u["id"], u["_cab"]))
         if a:
             atts.append(a)
     db.run("INSERT INTO messages(conv_id,role,content,meta,created_at) VALUES(?,?,?,?,?)",
@@ -612,7 +668,7 @@ def chat(body: ChatIn, u=Depends(current_user)):
 
     open_tool = None
     if body.open_tool_id:
-        open_tool = db.one("SELECT id,title FROM programs WHERE id=? AND user_id=?", (body.open_tool_id, u["id"]))
+        open_tool = db.one("SELECT id,title FROM programs WHERE id=? AND user_id=? AND domain=?", (body.open_tool_id, u["id"], u["_cab"]))
 
     def gen():
         yield sse({"t": "conv", "id": conv["id"], "title": conv["title"]})
@@ -644,11 +700,11 @@ def chat(body: ChatIn, u=Depends(current_user)):
 
 
 @app.get("/api/cfile/{container_id}/{file_id}")
-def container_file(container_id: str, file_id: str, u=Depends(current_user)):
+def container_file(container_id: str, file_id: str, u=Depends(cab_user)):
     if not re.fullmatch(r"[\w-]{4,100}", container_id) or not re.fullmatch(r"[\w-]{4,100}", file_id):
         raise HTTPException(400)
     row = db.one("SELECT m.meta FROM messages m JOIN conversations c ON c.id=m.conv_id "
-                 "WHERE c.user_id=? AND m.role='assistant' AND m.meta LIKE ? LIMIT 1", (u["id"], f"%{file_id}%"))
+                 "WHERE c.user_id=? AND c.domain=? AND m.role='assistant' AND m.meta LIKE ? LIMIT 1", (u["id"], u["_cab"], f"%{file_id}%"))
     if not row:
         raise HTTPException(404)
     name = "file"
@@ -668,10 +724,9 @@ def container_file(container_id: str, file_id: str, u=Depends(current_user)):
 
 
 @app.get("/api/img/{name}")
-def image(name: str, u=Depends(current_user)):
-    if not re.fullmatch(r"u(\d+)_[0-9a-f]{16}\.png", name):
-        raise HTTPException(404)
-    if int(name[1:name.index("_")]) != u["id"] and u["role"] != "admin":
+def image(name: str, u=Depends(cab_user)):
+    m = re.fullmatch(r"u(\d+)(r?)_[0-9a-f]{16}\.png", name)
+    if not m or (int(m.group(1)) != u["id"] and u["role"] != "admin") or (m.group(2) == "r") != (u["_cab"] == "rail"):
         raise HTTPException(404)
     path = Path(db.DATA_DIR) / "images" / name
     if not path.exists():
@@ -681,30 +736,29 @@ def image(name: str, u=Depends(current_user)):
 
 # ---------- программы (мастерская) ----------
 
-BUILTINS = [
-    {"slug": k, "title": v[0], "description": v[1]} for k, v in ai.BUILTIN_META.items()
-]
+def builtins(dom):
+    return [{"slug": k, "title": v[0], "description": v[1]} for k, v in ai.builtin_meta(dom).items()]
 
 
 @app.get("/api/programs")
-def programs(u=Depends(current_user)):
-    mine = db.q("SELECT id,title,description,shared,updated_at FROM programs WHERE user_id=? ORDER BY updated_at DESC",
-                (u["id"],))
+def programs(u=Depends(cab_user)):
+    mine = db.q("SELECT id,title,description,shared,updated_at FROM programs WHERE user_id=? AND domain=? ORDER BY updated_at DESC",
+                (u["id"], u["_cab"]))
     shared = db.q("SELECT p.id,p.title,p.description,p.updated_at,us.email author FROM programs p JOIN users us "
-                  "ON us.id=p.user_id WHERE p.shared=1 AND p.user_id<>? ORDER BY p.updated_at DESC LIMIT 200",
-                  (u["id"],))
-    return {"builtin": BUILTINS, "mine": mine, "shared": shared}
+                  "ON us.id=p.user_id WHERE p.shared=1 AND p.domain=? AND p.user_id<>? ORDER BY p.updated_at DESC LIMIT 200",
+                  (u["_cab"], u["id"]))
+    return {"builtin": builtins(u["_cab"]), "mine": mine, "shared": shared}
 
 
 def readable_program(pid, u):
-    p = db.one("SELECT * FROM programs WHERE id=?", (pid,))
+    p = db.one("SELECT * FROM programs WHERE id=? AND domain=?", (pid, u["_cab"]))
     if not p or (p["user_id"] != u["id"] and not p["shared"] and u["role"] != "admin"):
         raise HTTPException(404, "Программа не найдена")
     return p
 
 
 @app.get("/api/programs/{pid}")
-def program(pid: int, u=Depends(current_user)):
+def program(pid: int, u=Depends(cab_user)):
     p = readable_program(pid, u)
     author = db.one("SELECT email FROM users WHERE id=?", (p["user_id"],))
     return {k: p[k] for k in ("id", "title", "description", "html", "shared", "updated_at")} | {
@@ -718,10 +772,10 @@ class ProgGen(BaseModel):
 
 
 @app.post("/api/programs/generate")
-def program_generate(body: ProgGen, u=Depends(current_user)):
+def program_generate(body: ProgGen, u=Depends(cab_user)):
     base = None
     if body.program_id:
-        p = db.one("SELECT * FROM programs WHERE id=? AND user_id=?", (body.program_id, u["id"]))
+        p = db.one("SELECT * FROM programs WHERE id=? AND user_id=? AND domain=?", (body.program_id, u["id"], u["_cab"]))
         if not p:
             raise HTTPException(404, "Программа не найдена")
         base = p["html"]
@@ -735,9 +789,9 @@ def program_generate(body: ProgGen, u=Depends(current_user)):
                                (ev["html"], db.now(), body.program_id))
                         pid = body.program_id
                     else:
-                        pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at)"
-                                     " VALUES(?,?,?,?,?,?)",
-                                     (u["id"], ev["title"], body.prompt[:500], ev["html"], db.now(), db.now()))
+                        pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at,domain)"
+                                     " VALUES(?,?,?,?,?,?,?)",
+                                     (u["id"], ev["title"], body.prompt[:500], ev["html"], db.now(), db.now(), u["_cab"]))
                     yield sse({"t": "done", "id": pid, "title": ev["title"]})
                     return
                 yield sse(ev)
@@ -756,8 +810,8 @@ class ProgUpd(BaseModel):
 
 
 @app.put("/api/programs/{pid}")
-def program_update(pid: int, b: ProgUpd, u=Depends(current_user)):
-    p = db.one("SELECT * FROM programs WHERE id=? AND user_id=?", (pid, u["id"]))
+def program_update(pid: int, b: ProgUpd, u=Depends(cab_user)):
+    p = db.one("SELECT * FROM programs WHERE id=? AND user_id=? AND domain=?", (pid, u["id"], u["_cab"]))
     if not p:
         raise HTTPException(404)
     db.run("UPDATE programs SET title=?, description=?, shared=?, html=?, updated_at=? WHERE id=?",
@@ -767,16 +821,16 @@ def program_update(pid: int, b: ProgUpd, u=Depends(current_user)):
 
 
 @app.post("/api/programs/{pid}/copy")
-def program_copy(pid: int, u=Depends(current_user)):
+def program_copy(pid: int, u=Depends(cab_user)):
     p = readable_program(pid, u)
-    nid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                 (u["id"], p["title"] + " (копия)", p["description"], p["html"], db.now(), db.now()))
+    nid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at,domain) VALUES(?,?,?,?,?,?,?)",
+                 (u["id"], p["title"] + " (копия)", p["description"], p["html"], db.now(), db.now(), u["_cab"]))
     return {"id": nid}
 
 
 @app.delete("/api/programs/{pid}")
-def program_delete(pid: int, u=Depends(current_user)):
-    p = db.one("SELECT * FROM programs WHERE id=?", (pid,))
+def program_delete(pid: int, u=Depends(cab_user)):
+    p = db.one("SELECT * FROM programs WHERE id=? AND domain=?", (pid, u["_cab"]))
     if not p or (p["user_id"] != u["id"] and u["role"] != "admin"):
         raise HTTPException(404)
     db.run("DELETE FROM programs WHERE id=?", (pid,))
@@ -784,15 +838,13 @@ def program_delete(pid: int, u=Depends(current_user)):
 
 
 @app.get("/run/program/{pid}", response_class=HTMLResponse)
-def run_program(pid: int, request: Request):
-    u = current_user(request)
+def run_program(pid: int, u=Depends(cab_user)):
     return HTMLResponse(readable_program(pid, u)["html"])
 
 
 @app.get("/run/builtin/{slug}", response_class=HTMLResponse)
-def run_builtin(slug: str, request: Request):
-    current_user(request)
-    if slug not in {b["slug"] for b in BUILTINS}:
+def run_builtin(slug: str, u=Depends(cab_user)):
+    if slug not in {b["slug"] for b in builtins(u["_cab"])}:
         raise HTTPException(404)
     return HTMLResponse((BUILTIN / f"{slug}.html").read_text(encoding="utf-8"))
 
@@ -806,9 +858,9 @@ class PostIn(BaseModel):
 
 
 @app.get("/api/posts")
-def posts(q: str = "", u=Depends(current_user)):
+def posts(q: str = "", u=Depends(cab_user)):
     if q.strip():
-        ids = [r["id"] for r in ai.search_community(q, limit=50)]
+        ids = [r["id"] for r in ai.search_community(q, limit=50, dom=u["_cab"])]
         if not ids:
             return []
         rows = db.q(f"SELECT p.id,p.title,substr(p.body,1,300) excerpt,p.tags,p.created_at,us.name author,p.user_id "
@@ -816,27 +868,27 @@ def posts(q: str = "", u=Depends(current_user)):
         order = {i: n for n, i in enumerate(ids)}
         return sorted(rows, key=lambda r: order[r["id"]])
     return db.q("SELECT p.id,p.title,substr(p.body,1,300) excerpt,p.tags,p.created_at,us.name author,p.user_id "
-                "FROM posts p JOIN users us ON us.id=p.user_id ORDER BY p.created_at DESC LIMIT 100")
+                "FROM posts p JOIN users us ON us.id=p.user_id WHERE p.domain=? ORDER BY p.created_at DESC LIMIT 100", (u["_cab"],))
 
 
 @app.get("/api/posts/{pid}")
-def post(pid: int, u=Depends(current_user)):
-    p = db.one("SELECT p.*, us.name author FROM posts p JOIN users us ON us.id=p.user_id WHERE p.id=?", (pid,))
+def post(pid: int, u=Depends(cab_user)):
+    p = db.one("SELECT p.*, us.name author FROM posts p JOIN users us ON us.id=p.user_id WHERE p.id=? AND p.domain=?", (pid, u["_cab"]))
     if not p:
         raise HTTPException(404)
     return p
 
 
 @app.post("/api/posts")
-def post_create(b: PostIn, u=Depends(current_user)):
-    pid = db.run("INSERT INTO posts(user_id,title,body,tags,created_at) VALUES(?,?,?,?,?)",
-                 (u["id"], b.title.strip(), b.body.strip(), b.tags.strip(), db.now()))
+def post_create(b: PostIn, u=Depends(cab_user)):
+    pid = db.run("INSERT INTO posts(user_id,title,body,tags,created_at,domain) VALUES(?,?,?,?,?,?)",
+                 (u["id"], b.title.strip(), b.body.strip(), b.tags.strip(), db.now(), u["_cab"]))
     return {"id": pid}
 
 
 @app.delete("/api/posts/{pid}")
-def post_delete(pid: int, u=Depends(current_user)):
-    p = db.one("SELECT * FROM posts WHERE id=?", (pid,))
+def post_delete(pid: int, u=Depends(cab_user)):
+    p = db.one("SELECT * FROM posts WHERE id=? AND domain=?", (pid, u["_cab"]))
     if not p or (p["user_id"] != u["id"] and u["role"] != "admin"):
         raise HTTPException(404)
     db.run("DELETE FROM posts WHERE id=?", (pid,))
@@ -846,13 +898,13 @@ def post_delete(pid: int, u=Depends(current_user)):
 # ---------- база методик ----------
 
 @app.get("/api/kb")
-def kb(u=Depends(current_user)):
-    return db.q("SELECT id,filename,size,created_at FROM kb_files ORDER BY filename")
+def kb(u=Depends(cab_user)):
+    return db.q("SELECT id,filename,size,created_at FROM kb_files WHERE domain=? ORDER BY filename", (u["_cab"],))
 
 
 @app.get("/api/kb/{kid}")
-def kb_doc(kid: int, u=Depends(current_user)):
-    k = db.one("SELECT * FROM kb_files WHERE id=?", (kid,))
+def kb_doc(kid: int, u=Depends(cab_user)):
+    k = db.one("SELECT * FROM kb_files WHERE id=? AND domain=?", (kid, u["_cab"]))
     if not k:
         raise HTTPException(404)
     path = Path(k["local_path"] or "")
@@ -873,6 +925,7 @@ class SettingsIn(BaseModel):
     models: dict | None = None
     aisstream_key: str | None = Field(default=None, max_length=200)
     news_feeds: list | None = None
+    news_feeds_rail: list | None = None
     bw_client_id: str | None = Field(default=None, max_length=200)
     bw_secret: str | None = Field(default=None, max_length=300)
     vf_key: str | None = Field(default=None, max_length=200)
@@ -890,6 +943,7 @@ def admin_settings(u=Depends(admin_user)):
             "registration_open": db.get_setting("registration_open", True),
             "models": ai.models(), "tool_prices": ai.tool_prices(),
             "vector_store_id": db.get_setting("vector_store_id"),
+            "vector_store_id_rail": db.get_setting("vector_store_id_rail"),
             "spent_month": round(ai.spent(), 4),
             "aisstream_key_set": bool(db.get_setting("aisstream_key_enc")),
             "ais_status": db.get_setting("ais_status"),
@@ -898,7 +952,7 @@ def admin_settings(u=Depends(admin_user)):
             "vf_used": background.vf_used(), "vf_status": db.get_setting("vf_status"), "vf_balance": vf_balance(),
             "fleet_default_quota": db.get_setting("fleet_default_quota", 0),
             "fleet_total": db.one("SELECT COUNT(*) c FROM fleet")["c"],
-            "news_feeds": background.feeds()}
+            "news_feeds": background.feeds("sea"), "news_feeds_rail": background.feeds("rail")}
 
 
 def vf_balance():
@@ -931,10 +985,12 @@ def admin_settings_put(s: SettingsIn, u=Depends(admin_user)):
     for k in ("vf_month_limit", "fleet_default_quota"):
         if getattr(s, k) is not None:
             db.set_setting(k, getattr(s, k))
-    if s.news_feeds is not None:
-        clean = [[str(n)[:80], str(u)[:400]] for n, u in s.news_feeds
-                 if isinstance(u, str) and u.startswith(("http://", "https://"))]
-        db.set_setting("news_feeds", clean)
+    for key in ("news_feeds", "news_feeds_rail"):
+        val = getattr(s, key)
+        if val is not None:
+            clean = [[str(n)[:80], str(x)[:400]] for n, x in val
+                     if isinstance(x, str) and x.startswith(("http://", "https://"))]
+            db.set_setting(key, clean)
     for k in ("user_monthly_limit_usd", "global_monthly_limit_usd", "registration_open"):
         v = getattr(s, k)
         if v is not None:
@@ -964,7 +1020,7 @@ def admin_test(u=Depends(admin_user)):
 
 @app.get("/api/admin/users")
 def admin_users(u=Depends(admin_user)):
-    rows = db.q("SELECT id,email AS login,role,disabled,monthly_limit_usd,fleet_quota,created_at FROM users ORDER BY id")
+    rows = db.q("SELECT id,email AS login,role,disabled,monthly_limit_usd,fleet_quota,cabinets,primary_cab,created_at FROM users ORDER BY id")
     ms = ai.month_start()
     for r in rows:
         r["spent_month"] = round(db.one("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE user_id=? AND ts>=?",
@@ -979,6 +1035,7 @@ class UserUpd(BaseModel):
     monthly_limit_usd: float | None = Field(default=None, ge=-1, le=10000)
     fleet_quota: int | None = Field(default=None, ge=-1, le=1000)
     new_login: str | None = Field(default=None, max_length=32)
+    cabinets: list[str] | None = None
 
 
 @app.put("/api/admin/users/{uid}")
@@ -1004,6 +1061,11 @@ def admin_user_put(uid: int, b: UserUpd, u=Depends(admin_user)):
                (None if b.monthly_limit_usd < 0 else b.monthly_limit_usd, uid))
     if b.fleet_quota is not None:
         db.run("UPDATE users SET fleet_quota=? WHERE id=?", (None if b.fleet_quota < 0 else b.fleet_quota, uid))
+    if b.cabinets is not None:
+        cabs = [c for c in cabinets.CABS if c in b.cabinets]
+        if (t.get("primary_cab") or "sea") not in cabs:
+            raise HTTPException(400, "Основной кабинет пользователя должен остаться включённым")
+        db.run("UPDATE users SET cabinets=? WHERE id=?", (",".join(cabs), uid))
     if b.new_login is not None:
         nl = b.new_login.strip().lower()
         if not LOGIN_RE.match(nl):
@@ -1015,7 +1077,9 @@ def admin_user_put(uid: int, b: UserUpd, u=Depends(admin_user)):
 
 
 @app.post("/api/admin/kb")
-async def admin_kb_upload(file: UploadFile = File(...), u=Depends(admin_user)):
+async def admin_kb_upload(file: UploadFile = File(...), domain: str = "sea", u=Depends(admin_user)):
+    if domain not in cabinets.CABS:
+        raise HTTPException(400, "Неизвестный кабинет")
     name = Path(file.filename or "doc").name[:150]
     if Path(name).suffix.lower() not in (".md", ".txt", ".pdf", ".docx", ".json", ".csv"):
         raise HTTPException(400, "Для базы методик подходят .md, .txt, .pdf, .docx, .json, .csv")
@@ -1024,10 +1088,7 @@ async def admin_kb_upload(file: UploadFile = File(...), u=Depends(admin_user)):
         raise HTTPException(400, "Файл больше 25 МБ")
     try:
         cl = ai.client()
-        vs = db.get_setting("vector_store_id")
-        if not vs:
-            vs = cl.vector_stores.create(name="Lotsman knowledge base").id
-            db.set_setting("vector_store_id", vs)
+        vs = ai.vector_store(domain, create=True)
         f = cl.files.create(file=(name, io.BytesIO(data)), purpose="assistants")
         cl.vector_stores.files.create(vector_store_id=vs, file_id=f.id)
     except Exception as e:
@@ -1035,8 +1096,8 @@ async def admin_kb_upload(file: UploadFile = File(...), u=Depends(admin_user)):
     KB_DIR.mkdir(parents=True, exist_ok=True)
     path = KB_DIR / f"{secrets.token_hex(6)}_{re.sub(r'[^\w.\- ]', '_', name)}"
     path.write_bytes(data)
-    kid = db.run("INSERT INTO kb_files(filename,openai_file_id,local_path,size,created_at) VALUES(?,?,?,?,?)",
-                 (name, f.id, str(path), len(data), db.now()))
+    kid = db.run("INSERT INTO kb_files(filename,openai_file_id,local_path,size,created_at,domain) VALUES(?,?,?,?,?,?)",
+                 (name, f.id, str(path), len(data), db.now(), domain))
     return {"id": kid}
 
 
@@ -1047,7 +1108,7 @@ def admin_kb_delete(kid: int, u=Depends(admin_user)):
         raise HTTPException(404)
     try:
         cl = ai.client()
-        vs = db.get_setting("vector_store_id")
+        vs = db.get_setting(ai.vs_key(k.get("domain") or "sea"))
         if vs and k["openai_file_id"]:
             cl.vector_stores.files.delete(file_id=k["openai_file_id"], vector_store_id=vs)
             cl.files.delete(k["openai_file_id"])
@@ -1079,7 +1140,7 @@ class RouteIn(BaseModel):
 
 
 @app.post("/api/route")
-def sea_route(r: RouteIn, u=Depends(current_user)):
+def sea_route(r: RouteIn, u=Depends(sea_user)):
     import searoute as sr
     for lon, lat in (r.origin, r.dest):
         if not (-180 <= lon <= 180 and -90 <= lat <= 90):
@@ -1101,7 +1162,7 @@ def fleet_quota(u):
 
 
 @app.get("/api/ais/{mmsi}")
-def ais_vessel(mmsi: int, u=Depends(current_user)):
+def ais_vessel(mmsi: int, u=Depends(sea_user)):
     v = db.one("SELECT * FROM ais WHERE mmsi=?", (mmsi,))
     mine = db.one("SELECT id,interval_h FROM fleet WHERE user_id=? AND mmsi=?", (u["id"], mmsi))
     vp = db.one("SELECT * FROM vf_pos WHERE mmsi=?", (mmsi,)) if mine else None
@@ -1132,7 +1193,7 @@ def imo_ok(n):
 
 
 @app.get("/api/fleet")
-def fleet_list(u=Depends(current_user)):
+def fleet_list(u=Depends(sea_user)):
     rows = db.q("SELECT id,mmsi,imo,name,interval_h,created_at FROM fleet WHERE user_id=? ORDER BY id", (u["id"],))
     for r in rows:
         a = db.one("SELECT name,shiptype,lat,lon,sog,cog,draught,dest,eta,ts,src FROM ais WHERE mmsi=?", (r["mmsi"],)) if r["mmsi"] else None
@@ -1147,7 +1208,7 @@ def fleet_list(u=Depends(current_user)):
 
 
 @app.post("/api/fleet")
-def fleet_add(b: FleetIn, u=Depends(current_user)):
+def fleet_add(b: FleetIn, u=Depends(sea_user)):
     if not b.mmsi and not b.imo:
         raise HTTPException(400, "Укажите MMSI (9 цифр) или IMO (7 цифр)")
     if b.imo and not imo_ok(b.imo):
@@ -1173,7 +1234,7 @@ class FleetUpd(BaseModel):
 
 
 @app.put("/api/fleet/{fid}")
-def fleet_upd(fid: int, b: FleetUpd, u=Depends(current_user)):
+def fleet_upd(fid: int, b: FleetUpd, u=Depends(sea_user)):
     if not db.one("SELECT id FROM fleet WHERE id=? AND user_id=?", (fid, u["id"])):
         raise HTTPException(404)
     if b.interval_h:
@@ -1184,21 +1245,42 @@ def fleet_upd(fid: int, b: FleetUpd, u=Depends(current_user)):
 
 
 @app.delete("/api/fleet/{fid}")
-def fleet_del(fid: int, u=Depends(current_user)):
+def fleet_del(fid: int, u=Depends(sea_user)):
     db.run("DELETE FROM fleet WHERE id=? AND user_id=?", (fid, u["id"]))
     return {"ok": True}
 
 
 @app.get("/api/ais")
-def ais(u=Depends(current_user)):
+def ais(u=Depends(sea_user)):
     rows = db.q("SELECT mmsi,name,shiptype,dest,lat,lon,sog,cog,ts,draught,src FROM ais WHERE ts>? ORDER BY ts DESC LIMIT 8000",
                 (time.time() - 3 * 3600,))
     return {"enabled": True, "status": db.get_setting("ais_status"),
             "vessels": rows}
 
 
+# ---------- карта: узлы перевалки ж/д–море (только отображение, общий справочник) ----------
+
+RS_NODES = BASE / "geo" / "rail_sea_nodes.json"
+
+
+@app.get("/api/map/rail-sea-nodes")
+def rail_sea_nodes(u=Depends(cab_user)):
+    data = json.loads(RS_NODES.read_text(encoding="utf-8")) if RS_NODES.exists() else {"nodes": []}
+    return {"checked": data.get("checked"), "nodes": [n for n in data.get("nodes", []) if n.get("source_url")]}
+
+
 # ---------- новости ----------
 
+TOPICS_RAIL = {
+    "loading": r"погрузк|loading|freight volume|грузооборот|tonnage|volumes",
+    "tariff": r"тариф|tariff|прейскурант|индексац|ставк",
+    "containers": r"контейнер|container|teu|intermodal|интермодал",
+    "east": r"восточн\w* полигон|бам|транссиб|забайкал|дальн\w+ восток|baikal|trans-siberian",
+    "border": r"погранперех|пункт пропуска|border crossing|забайкальск|наушки|достык|алашанькоу|гродеково|брест|малашевиче",
+    "corridors": r"коридор|corridor|север\w*.юг|north.south|inst?c|middle corridor|транскасп|belt and road",
+    "rolling": r"вагон|wagon|railcar|локомотив|locomotive|подвижн|rolling stock",
+    "ports": r"порт|port|терминал|terminal|перевалк",
+}
 TOPICS = {
     "lng": r"lng|спг|liquefied natural gas|regas|fsru|газовоз",
     "tankers": r"tanker|танкер|crude|vlcc|aframax|suezmax|product tanker",
@@ -1211,27 +1293,31 @@ TOPICS = {
 
 
 @app.get("/api/news")
-def news(q: str = "", topic: str = "", source: str = "", u=Depends(current_user)):
-    rows = db.q("SELECT id,source,title,link,summary,published,image FROM news ORDER BY published DESC LIMIT 600")
-    rxs = {k: re.compile(v, re.I) for k, v in TOPICS.items()}
+def news(q: str = "", topic: str = "", source: str = "", u=Depends(cab_user)):
+    dom = u["_cab"]
+    topics = TOPICS_RAIL if dom == "rail" else TOPICS
+    rows = db.q("SELECT id,source,title,link,summary,published,image FROM news WHERE domain=? ORDER BY published DESC LIMIT 600", (dom,))
+    rxs = {k: re.compile(v, re.I) for k, v in topics.items()}
     for r in rows:
         text = r["title"] + " " + (r["summary"] or "")
         r["topic"] = next((k for k, rx in rxs.items() if rx.search(text)), "")
         r["img"] = bool(r.pop("image"))
     if source:
         rows = [r for r in rows if r["source"] == source]
-    if topic in TOPICS:
-        rx = re.compile(TOPICS[topic], re.I)
+    if topic in topics:
+        rx = re.compile(topics[topic], re.I)
         rows = [r for r in rows if rx.search(r["title"] + " " + (r["summary"] or ""))]
     if q.strip():
         words = [w.lower() for w in q.split() if w]
         rows = [r for r in rows if all(w in (r["title"] + " " + (r["summary"] or "")).lower() for w in words)]
-    sources = sorted({r["source"] for r in db.q("SELECT DISTINCT source FROM news")})
+    sources = sorted({r["source"] for r in db.q("SELECT DISTINCT source FROM news WHERE domain=?", (dom,))})
     return {"items": rows[:150], "sources": sources, "last_fetch": db.get_setting("news_last_fetch")}
 
 
 @app.get("/api/news/img/{nid}")
-def news_img(nid: int, u=Depends(current_user)):
+def news_img(nid: int, u=Depends(cab_user)):
+    if not db.one("SELECT id FROM news WHERE id=? AND domain=?", (nid, u["_cab"])):
+        raise HTTPException(404, "Картинки нет")
     path = background.news_image_file(nid)
     if not path:
         raise HTTPException(404, "Картинки нет")
@@ -1239,13 +1325,15 @@ def news_img(nid: int, u=Depends(current_user)):
 
 
 @app.post("/api/news/digest")
-def news_digest(u=Depends(current_user)):
+def news_digest(u=Depends(cab_user)):
+    dom = u["_cab"]
     day = time.strftime("%Y-%m-%d", time.gmtime())
-    cached = db.get_setting("news_digest")
+    key = "news_digest" if dom == "sea" else "news_digest_rail"
+    cached = db.get_setting(key)
     if isinstance(cached, dict) and cached.get("day") == day:
         return cached
-    items = db.q("SELECT source,title FROM news WHERE published>? ORDER BY published DESC LIMIT 120",
-                 (time.time() - 36 * 3600,))
+    items = db.q("SELECT source,title FROM news WHERE domain=? AND published>? ORDER BY published DESC LIMIT 120",
+                 (dom, time.time() - 36 * 3600,))
     if not items:
         raise HTTPException(404, "Свежих новостей пока нет — сбор идёт каждые 30 минут")
     try:
@@ -1253,15 +1341,13 @@ def news_digest(u=Depends(current_user)):
         lines = "\n".join(f"- [{i['source']}] {i['title']}" for i in items)
         r = ai.client().responses.create(
             model=ai.models()["sol"]["id"], store=False, reasoning={"effort": "low"}, max_output_tokens=2500,
-            input=[{"role": "developer", "content": "Ты — редактор отраслевой сводки для морских логистов. По заголовкам "
-                    "составь на русском короткую сводку дня: 5–7 тем, по 1–2 предложения, своими словами, без выдумок "
-                    "сверх заголовков. Сначала главное для фрахта, СПГ и танкеров, портов и регулирования."},
+            input=[{"role": "developer", "content": ai.DIGEST_PROMPT[dom]},
                    {"role": "user", "content": lines}])
         ai.record_usage(u["id"], "sol", "digest", r.usage.model_dump() if r.usage else {}, [])
     except Exception as e:
         raise HTTPException(502, ai.friendly_error(e))
     out = {"day": day, "text": r.output_text, "count": len(items)}
-    db.set_setting("news_digest", out)
+    db.set_setting(key, out)
     return out
 
 

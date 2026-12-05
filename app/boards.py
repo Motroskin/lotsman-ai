@@ -45,8 +45,8 @@ def empty():
     return {"cards": [], "links": []}
 
 
-def load(board_id, user_id):
-    b = db.one("SELECT * FROM boards WHERE id=? AND user_id=?", (board_id, user_id))
+def load(board_id, user_id, dom):
+    b = db.one("SELECT * FROM boards WHERE id=? AND user_id=? AND domain=?", (board_id, user_id, dom))
     if not b:
         return None
     try:
@@ -212,8 +212,8 @@ def snapshot(data, limit=14000):
     return s if len(s) <= limit else s[:limit] + "\n…(обрезано)"
 
 
-def run_op(board_id, user_id, name, args):
-    b = load(board_id, user_id)
+def run_op(board_id, user_id, name, args, dom):
+    b = load(board_id, user_id, dom)
     if not b:
         return {"error": "доска не найдена"}, None
     data = b["data"]
