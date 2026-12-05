@@ -590,11 +590,11 @@ async function viewMap() {
     const pull = async () => {
       try {
         const d = await api("/api/ais");
-        if (!d.enabled) { aisNote.textContent = "Живые суда появятся, когда администратор подключит бесплатный ключ aisstream.io."; return; }
         layers.ais.clearLayers();
         d.vessels.forEach(v => L.circleMarker([v.lat, v.lon], { radius: 2.5, weight: 0, fillOpacity: .9, fillColor: v.shiptype >= 80 ? "#E8A33D" : "#5E9BD1" })
           .bindPopup(`<b>${esc(v.name || "MMSI " + v.mmsi)}</b><br>${v.shiptype >= 80 ? "Танкер / газовоз" : "Грузовое"}, ${nf(v.sog, 1)} уз${v.dest ? "<br>Назначение: " + esc(v.dest) : ""}<br><span style="color:#8ea7bf">${fmtWhen(v.ts)}</span>`).addTo(layers.ais));
-        aisNote.textContent = `Судов на карте: ${nf(d.vessels.length)}. Данные AIS обновляются раз в минуту.`;
+        aisNote.textContent = d.vessels.length ? `Танкеров, газовозов и грузовых судов: ${nf(d.vessels.length)}. Открытые береговые данные: Балтика (Digitraffic) и побережье Норвегии с Баренцевым морем (Kystverket); в океане покрытия нет.`
+          : "Данные AIS собираются — обновите слой через пару минут.";
       } catch (e) { aisNote.textContent = e.message; }
     };
     await pull(); aisTimer = setInterval(pull, 60000);
@@ -637,7 +637,7 @@ async function viewMap() {
   } }, "Проложить маршрут");
   panel.append(h("h3", {}, "Карта"), h("p", { class: "note", style: "margin:0" }, "Терминалы СПГ, узкие места и морские расстояния."),
     h("h4", {}, "Слои"), chk("export", "Экспорт СПГ", "#E8A33D", true), chk("import", "Приём СПГ", "#7FB3E0", true),
-    chk("chokes", "Узкие места", "#CF4A3F", true), chk("ais", "Суда AIS (живые)", "#5E9BD1", false), aisNote,
+    chk("chokes", "Узкие места", "#CF4A3F", true), chk("ais", "Живые суда AIS: Балтика, Норвегия", "#5E9BD1", false), aisNote,
     chk("detail", "Подробная подложка: порты, берега", "#7f98b0", false),
     h("h4", {}, "Маршрут и расстояние"), dl, h("div", { style: "display:grid;gap:8px" }, from, to,
       h("label", { class: "row", style: "font-size:15px" }, "Скорость, уз", speed)),
@@ -767,7 +767,8 @@ async function viewAdmin() {
   const mrow = k => { const m = s.models[k], f = {}; const inp = (n, w = 90) => f[n] = h("input", { value: m[n], style: `width:${w}px` });
     return [h("tr", {}, h("td", {}, k), h("td", {}, inp("id", 150)), h("td", {}, inp("in", 64)), h("td", {}, inp("cached", 64)), h("td", {}, inp("out", 64))), f]; };
   const [rs, fs] = mrow("sol"), [ra, fa] = mrow("astra");
-  const aisSt = s.ais_status ? (s.ais_status.connected ? `подключено, судов в базе: ${nf(s.ais_status.vessels || 0)}` : `нет связи${s.ais_status.error ? ": " + s.ais_status.error : ""}`) : "не настроено";
+  const SRCN = { digitraffic: "Digitraffic", kystverket: "Kystverket", aisstream: "aisstream.io" };
+  const aisSt = s.ais_status ? `судов в базе ${nf(s.ais_status.vessels || 0)}; ` + Object.entries(s.ais_status.sources || {}).map(([k, v]) => `${SRCN[k] || k} — ${v.ok ? "работает" : "нет связи" + (v.error ? " (" + v.error + ")" : "")}`).join(", ") : "собирается";
   const save = async () => {
     try {
       await api("/api/admin/settings", { method: "PUT", body: { openai_key: key.value || null, aisstream_key: aisKey.value || null,
@@ -786,7 +787,7 @@ async function viewAdmin() {
       h("div", { class: "row" }, h("button", { class: "btn", onclick: save }, "Сохранить"),
         h("button", { class: "btn ghost", onclick: async () => { testOut.textContent = "Проверяю…"; const r = await api("/api/admin/test", { method: "POST" }); testOut.textContent = r.ok ? "✅ Работает: " + r.answer : "❌ " + r.error; } }, "Проверить связь с OpenAI"), testOut)),
     h("div", { class: "sheet" }, h("h3", { style: "font-size:22px;margin-bottom:12px" }, "Карта и новости"),
-      h("label", { class: "field" }, h("span", {}, "Живые суда на карте: ключ aisstream.io. Статус — " + aisSt), aisKey),
+      h("label", { class: "field" }, h("span", {}, "Живые суда: Digitraffic и Kystverket работают без ключа. Ключ aisstream.io добавит весь мир, если он у вас есть (новые сейчас не выдают). Статус: " + aisSt), aisKey),
       h("label", { class: "field" }, h("span", {}, "Источники новостей (RSS), по одному в строке: Название | адрес"), feeds),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: save }, "Сохранить"),
         h("button", { class: "btn ghost", onclick: async () => { const r = await api("/api/admin/news/refresh", { method: "POST" }); toast("Лента обновлена, обработано записей: " + r.added); } }, "Обновить ленту сейчас")))));

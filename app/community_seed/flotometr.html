@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Флотометр</title>
+<style>
+:root{--ink:#0D1B2A;--ink2:#4A5D70;--ink3:#7D8E9F;--line:#E2E7EC;--line2:#CDD6DE;--field:#F4F6F8;--navy:#173A66;--amber:#E9A23B;--port:#C8473D;--stbd:#2A9165;
+  --c1:#173A66;--c2:#6E9BC9;--c3:#9FB3C6;--c4:#E9A23B;--c5:#C8473D}
+*{box-sizing:border-box}
+body{margin:0;font:14.5px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--field);font-variant-numeric:tabular-nums}
+.wrap{max-width:1180px;margin:0 auto;padding:20px;display:grid;gap:16px}
+h1{font-size:24px;margin:0;letter-spacing:-.02em}
+h2{font-size:17px;margin:0 0 12px;letter-spacing:-.01em}
+.lead{color:var(--ink2);margin:4px 0 0;max-width:75ch}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px 14px}
+label{display:block;font-size:13px;color:var(--ink2)}
+input,select{width:100%;padding:7px 9px;border:1px solid var(--line2);border-radius:6px;font:inherit;margin-top:3px;background:#fff}
+input:focus{outline:2px solid var(--amber);outline-offset:-1px}
+button{font:inherit;cursor:pointer;border-radius:6px;padding:7px 13px;border:1px solid var(--line2);background:#fff;color:var(--ink)}
+button:hover{background:var(--field)}
+button.pri{background:var(--ink);color:#fff;border-color:var(--ink)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.leg{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}
+.leg .hd{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+.leg .hd input.nm{font-weight:600;font-size:15.5px;border-color:transparent;padding-left:0;margin:0}
+.leg .hd input.nm:hover,.leg .hd input.nm:focus{border-color:var(--line2);padding-left:9px}
+.leg .hd .cls{width:200px;margin:0}
+.leg .hd button{flex:none}
+.sub{font-size:12.5px;color:var(--ink3);margin:12px 0 6px;font-weight:600}
+.res{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:12px}
+.res div{background:var(--field);border-radius:8px;padding:8px 10px}
+.res small{display:block;color:var(--ink3);font-size:12.5px}
+.res b{font-size:18px}
+.bar{display:flex;height:14px;border-radius:4px;overflow:hidden;margin-top:12px;background:var(--line)}
+.bar i{display:block;height:100%}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--ink2);margin-top:6px}
+.legend span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;background:var(--c)}
+.kpi{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
+.kpi div{border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.kpi small{color:var(--ink3);display:block;font-size:13px}
+.kpi b{font-size:30px;letter-spacing:-.02em;color:var(--navy)}
+.kpi em{font-style:normal;color:var(--ink2);font-size:13px;display:block}
+table{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:12px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--ink2);font-weight:500;background:var(--field)}
+.warn{color:var(--port)}
+.notes{font-size:13.5px;color:var(--ink2)}
+.notes li{margin:4px 0}
+.f{font-size:13px;color:var(--ink2);background:var(--field);border-left:3px solid var(--amber);padding:10px 12px;white-space:pre-wrap;margin:0}
+@media (max-width:700px){.leg .hd{flex-wrap:wrap}.leg .hd .cls{width:100%}}
+</style></head><body><div class="wrap">
+
+<div>
+  <h1>Флотометр</h1>
+  <p class="lead">Сколько судов нужно под годовой план вывоза — прямой схемой или с перевалкой через хаб. Каждое плечо раскладывается на судосутки: гружёный и балластный переходы, ледовые участки, стоянки, ожидания. Цифры по умолчанию — условный пример, замените их своими данными.</p>
+</div>
+
+<div class="card">
+  <h2>Общие параметры</h2>
+  <div class="grid">
+    <label>Эксплуатационных суток в году на судно<input id="avail" type="number" value="355" min="1" max="366"></label>
+    <label>Резерв флота, %<input id="res" type="number" value="5" min="0"></label>
+    <label>Единица груза<select id="unit"><option>т</option><option>м³</option><option>TEU</option></select></label>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <span style="color:var(--ink2);font-size:13.5px">Пример схемы:</span>
+    <button id="pTrans">С перевалкой через хаб</button>
+    <button id="pDirect">Прямая</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Плечи перевозки</h2>
+  <div id="legs"></div>
+  <div class="row"><button id="add">Добавить плечо</button></div>
+</div>
+
+<div class="card">
+  <h2>Итог</h2>
+  <div class="kpi" id="kpi"></div>
+  <table id="byclass"></table>
+  <div id="chart" style="margin-top:16px"></div>
+  <div class="row" style="margin-top:12px"><button class="pri" id="csv">Скачать расчёт (CSV)</button><button id="copy">Скопировать итог</button><span id="copied" style="color:var(--stbd);font-size:13px"></span></div>
+</div>
+
+<div class="card notes">
+  <h2>Что проверить, прежде чем доверять цифре</h2>
+  <ul>
+    <li><b>Сезонность льда.</b> Скорость во льду и длина ледового участка меняются по месяцам. Посчитайте зимний и летне-осенний периоды отдельными плечами с объёмом каждого сезона и сравните, а не усредняйте.</li>
+    <li><b>Ледовый класс и проводка.</b> Ожидание ледокола и караванная проводка добавляют сутки — внесите их в «Ожидания».</li>
+    <li><b>Синхронизация на перевалке.</b> Челноки и магистральные суда должны сходиться по графику; иначе нужна ёмкость хранилища или растут ожидания у хаба.</li>
+    <li><b>Отпарение (BOG) на газовозах.</b> На длинных плечах объём к выгрузке меньше погруженного — уменьшите объём магистрали на величину потерь.</li>
+    <li><b>Ремонты и докование.</b> Учитываются в «эксплуатационных сутках»: 365 минус плановый ремонт и непроизводительное время.</li>
+    <li><b>Каналы и осадка.</b> Ограничения по осадке и ожидание прохода каналов — в «Ожидания», иначе маршрут в обход — в мили.</li>
+    <li><b>Дробные суда.</b> Флот округляется вверх по каждому классу отдельно: суда разных классов не взаимозаменяемы.</li>
+  </ul>
+</div>
+
+<pre class="f">Как считается (для каждого плеча):
+Переход в грузу, сут  = (мили в грузу − лёд) / скорость в грузу / 24 + лёд / скорость во льду / 24
+Переход в балласте, сут = (мили в балласте − лёд) / скорость в балласте / 24 + лёд / скорость во льду / 24
+Ходовое время × (1 + морской запас)
+Круговой рейс, судосутки = ходовое время + погрузка + выгрузка + ожидания
+Партий в год = объём / партия;  судосуток в год = партии × круговой рейс
+Судов (дробно) = судосутки в год / эксплуатационные сутки
+Флот класса = ⌈ Σ судов класса × (1 + резерв) ⌉
+График: флот при изменении длительности всех круговых рейсов (лёд, погода, очереди).</pre>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const fmt = (x, d = 1) => (isFinite(x) ? x : 0).toLocaleString("ru-RU", { maximumFractionDigits: d, minimumFractionDigits: d });
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const FIELDS = [
+  ["Объём и партия", [["vol", "Объём в год"], ["parcel", "Партия на рейс"]]],
+  ["Переходы", [["ln", "Миль в грузу"], ["bn", "Миль в балласте"], ["vl", "Скорость в грузу, уз"], ["vb", "Скорость в балласте, уз"], ["ice", "Ледовый участок в каждую сторону, миль"], ["vi", "Скорость во льду, уз"], ["mg", "Морской запас, %"]]],
+  ["Стоянки", [["load", "Погрузка, сут"], ["disch", "Выгрузка, сут"], ["wait", "Ожидания, проводка, каналы, сут"]]],
+];
+const PRESETS = {
+  trans: [
+    { n: "Терминал → хаб (челнок)", cls: "Ледового класса", vol: 10000000, parcel: 72000, ln: 1200, bn: 1200, vl: 13, vb: 14, ice: 600, vi: 9, mg: 5, load: 1.5, disch: 1.5, wait: 1 },
+    { n: "Хаб → покупатель (магистраль)", cls: "Конвенциональный", vol: 10000000, parcel: 72000, ln: 6500, bn: 6500, vl: 17, vb: 17, ice: 0, vi: 10, mg: 5, load: 1.5, disch: 1.5, wait: 2 },
+  ],
+  direct: [
+    { n: "Терминал → покупатель (прямой)", cls: "Ледового класса", vol: 10000000, parcel: 72000, ln: 7700, bn: 7700, vl: 15, vb: 15, ice: 600, vi: 9, mg: 5, load: 1.5, disch: 1.5, wait: 2 },
+  ],
+};
+let legs = JSON.parse(JSON.stringify(PRESETS.trans));
+
+function legCalc(r, k = 1) {
+  const open = (nm, v) => v > 0 ? Math.max(0, nm - r.ice) / v / 24 : 0;
+  const iceT = r.vi > 0 ? Math.min(r.ice, Math.max(r.ln, 0)) / r.vi / 24 : 0, iceB = r.vi > 0 ? Math.min(r.ice, Math.max(r.bn, 0)) / r.vi / 24 : 0;
+  const m = 1 + (r.mg || 0) / 100;
+  const parts = { lo: open(r.ln, r.vl) * m, li: iceT * m, bo: open(r.bn, r.vb) * m, bi: iceB * m, port: (r.load || 0) + (r.disch || 0), wait: r.wait || 0 };
+  let round = Object.values(parts).reduce((a, b) => a + b, 0) * k;
+  const avail = +$("avail").value || 0;
+  const cargoes = r.parcel > 0 ? r.vol / r.parcel : 0;
+  const dd = cargoes * round;
+  return { parts, round, cargoes, dd, ships: avail > 0 ? dd / avail : 0, trips: round > 0 ? avail / round : 0 };
+}
+function fleet(k = 1) {
+  const res = (+$("res").value || 0) / 100, by = {};
+  legs.forEach(r => { const c = legCalc(r, k); const key = (r.cls || "Без класса").trim(); (by[key] = by[key] || { ships: 0, dd: 0, cargoes: 0 }); by[key].ships += c.ships; by[key].dd += c.dd; by[key].cargoes += c.cargoes; });
+  Object.values(by).forEach(b => b.need = b.ships > 0 ? Math.ceil(b.ships * (1 + res) - 1e-9) : 0);
+  return by;
+}
+const COLORS = [["lo", "Гружёный, чистая вода", "var(--c1)"], ["li", "Гружёный, лёд", "var(--c5)"], ["bo", "Балласт, чистая вода", "var(--c2)"], ["bi", "Балласт, лёд", "#E28A82"], ["port", "Погрузка и выгрузка", "var(--c4)"], ["wait", "Ожидания", "var(--c3)"]];
+
+function draw() {
+  const box = $("legs"); box.innerHTML = "";
+  legs.forEach((r, i) => {
+    const el = document.createElement("div"); el.className = "leg";
+    el.innerHTML = `<div class="hd"><input class="nm" data-k="n" value="${esc(r.n)}" aria-label="Название плеча">
+      <input class="cls" data-k="cls" value="${esc(r.cls)}" list="clsl" title="Класс флота: суда разных классов считаются отдельно" aria-label="Класс флота">
+      <button data-a="dup" title="Копия плеча">Копия</button><button data-a="del" title="Удалить плечо">Удалить</button></div>` +
+      FIELDS.map(([t, fs]) => `<div class="sub">${t}</div><div class="grid">` + fs.map(([k, l]) => `<label>${l}${k === "vol" || k === "parcel" ? ", " + $("unit").value : ""}<input type="number" step="any" min="0" data-k="${k}" value="${r[k]}"></label>`).join("") + `</div>`).join("") +
+      `<div class="res"></div><div class="bar"></div><div class="legend">${COLORS.map(c => `<span style="--c:${c[2]}">${c[1]}</span>`).join("")}</div>`;
+    el.querySelectorAll("input").forEach(inp => inp.addEventListener("input", () => { r[inp.dataset.k] = inp.type === "number" ? +inp.value : inp.value; calc(); }));
+    el.querySelector('[data-a="del"]').onclick = () => { legs.splice(i, 1); draw(); };
+    el.querySelector('[data-a="dup"]').onclick = () => { legs.splice(i + 1, 0, { ...r, n: r.n + " (копия)" }); draw(); };
+    box.append(el);
+  });
+  const dl = document.getElementById("clsl") || Object.assign(document.createElement("datalist"), { id: "clsl" });
+  dl.innerHTML = ["Ледового класса", "Конвенциональный", ...new Set(legs.map(l => l.cls))].map(x => `<option value="${esc(x)}">`).join("");
+  document.body.append(dl);
+  calc();
+}
+
+function calc() {
+  const unit = $("unit").value;
+  [...$("legs").children].forEach((el, i) => {
+    const r = legs[i], c = legCalc(r), warn = [];
+    if (r.ice > r.ln || r.ice > r.bn) warn.push("ледовый участок длиннее перехода");
+    if (!(r.vl > 0 && r.vb > 0)) warn.push("нужна скорость");
+    if (r.ice > 0 && !(r.vi > 0)) warn.push("нужна скорость во льду");
+    el.querySelector(".res").innerHTML =
+      `<div><small>Круговой рейс</small><b>${fmt(c.round)}</b> судосут</div>` +
+      `<div><small>Рейсов на судно в год</small><b>${fmt(c.trips, 2)}</b></div>` +
+      `<div><small>Партий в год</small><b>${fmt(c.cargoes)}</b></div>` +
+      `<div><small>Судосуток в год</small><b>${fmt(c.dd, 0)}</b></div>` +
+      `<div><small>Судов (дробно)</small><b>${fmt(c.ships, 2)}</b></div>` +
+      (warn.length ? `<div class="warn" style="background:#FBECEA"><small>Проверьте</small>${warn.join("; ")}</div>` : "");
+    el.querySelector(".bar").innerHTML = c.round > 0 ? COLORS.map(([k, , col]) => c.parts[k] > 0 ? `<i style="width:${c.parts[k] / c.round * 100}%;background:${col}" title="${fmt(c.parts[k])} сут"></i>` : "").join("") : "";
+  });
+  const by = fleet(), tot = Object.values(by).reduce((a, b) => ({ need: a.need + b.need, dd: a.dd + b.dd, ships: a.ships + b.ships }), { need: 0, dd: 0, ships: 0 });
+  $("kpi").innerHTML = `<div><small>Флот с резервом, всего</small><b>${tot.need}</b><em>${Object.entries(by).map(([k, b]) => `${esc(k)}: ${b.need}`).join(" · ")}</em></div>` +
+    `<div><small>Судосуток в год</small><b>${fmt(tot.dd, 0)}</b><em>сумма по всем плечам</em></div>` +
+    `<div><small>Без резерва (дробно)</small><b>${fmt(tot.ships, 2)}</b><em>судов</em></div>`;
+  $("byclass").innerHTML = `<tr><th>Класс флота</th><th>Партий в год</th><th>Судосуток в год</th><th>Судов дробно</th><th>С резервом</th></tr>` +
+    Object.entries(by).map(([k, b]) => `<tr><td>${esc(k)}</td><td>${fmt(b.cargoes)}</td><td>${fmt(b.dd, 0)}</td><td>${fmt(b.ships, 2)}</td><td><b>${b.need}</b></td></tr>`).join("");
+  chart();
+}
+
+function chart() {
+  const W = 760, H = 250, P = 44, ks = []; for (let k = 0.8; k <= 1.4001; k += 0.05) ks.push(+k.toFixed(2));
+  const classes = Object.keys(fleet()), series = classes.map(c => ks.map(k => fleet(k)[c].need));
+  const all = series.flat(), ymax = Math.max(...all, 1), ymin = 0;
+  const X = k => P + (k - 0.8) / 0.6 * (W - 2 * P), Y = y => H - P - (y - ymin) / (ymax - ymin || 1) * (H - 2 * P - 10);
+  const cols = ["#173A66", "#E9A23B", "#2A9165", "#C8473D", "#6E9BC9"];
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px" role="img" aria-label="Флот при изменении длительности рейсов">`;
+  s += `<text x="${P}" y="16" font-size="13" fill="#4A5D70">Судов нужно, если круговые рейсы удлинятся или сократятся</text>`;
+  for (let y = 0; y <= ymax; y += Math.max(1, Math.ceil(ymax / 5))) s += `<line x1="${P}" x2="${W - P}" y1="${Y(y)}" y2="${Y(y)}" stroke="#E2E7EC"/><text x="${P - 8}" y="${Y(y) + 4}" font-size="11" fill="#7D8E9F" text-anchor="end">${y}</text>`;
+  [0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4].forEach(k => s += `<text x="${X(k)}" y="${H - P + 18}" font-size="11" fill="${k === 1 ? "#0D1B2A" : "#7D8E9F"}" text-anchor="middle">${k === 1 ? "база" : (k > 1 ? "+" : "−") + Math.round(Math.abs(k - 1) * 100) + "%"}</text>`);
+  s += `<line x1="${X(1)}" x2="${X(1)}" y1="${P - 10}" y2="${H - P}" stroke="#CDD6DE" stroke-dasharray="3 3"/>`;
+  series.forEach((ys, j) => {
+    const c = cols[j % cols.length];
+    s += `<polyline fill="none" stroke="${c}" stroke-width="2.2" points="${ks.map((k, i) => `${X(k)},${Y(ys[i])}`).join(" ")}"/>`;
+    ks.forEach((k, i) => s += `<circle cx="${X(k)}" cy="${Y(ys[i])}" r="${k === 1 ? 4.5 : 2.5}" fill="${c}"><title>${esc(classes[j])}: ${ys[i]} при ${k === 1 ? "базе" : Math.round((k - 1) * 100) + "%"}</title></circle>`);
+    s += `<text x="${W - P + 6}" y="${Y(ys[ys.length - 1]) + 4}" font-size="11.5" fill="${c}">${ys[ys.length - 1]}</text>`;
+    s += `<rect x="${P + j * 190}" y="${H - 14}" width="10" height="10" rx="2" fill="${c}"/><text x="${P + 16 + j * 190}" y="${H - 5}" font-size="12" fill="#4A5D70">${esc(classes[j])}</text>`;
+  });
+  $("chart").innerHTML = s + "</svg>";
+}
+
+function summary() {
+  const by = fleet(), unit = $("unit").value;
+  return "Флотометр\n" + legs.map(r => { const c = legCalc(r); return `${r.n} [${r.cls}]: ${fmt(r.vol, 0)} ${unit}/год, партия ${fmt(r.parcel, 0)}; круговой рейс ${fmt(c.round)} судосут; ${fmt(c.cargoes)} партий; ${fmt(c.dd, 0)} судосут/год; ${fmt(c.ships, 2)} судна`; }).join("\n") +
+    "\nИтого: " + Object.entries(by).map(([k, b]) => `${k} — ${b.need} (дробно ${fmt(b.ships, 2)})`).join("; ") +
+    `\nЭксплуатационных суток ${$("avail").value}, резерв ${$("res").value}%.`;
+}
+$("csv").onclick = () => {
+  const head = ["Плечо", "Класс", "Объём", "Партия", "Миль в грузу", "Миль в балласте", "Узлы груз", "Узлы балласт", "Лёд, миль", "Узлы лёд", "Запас %", "Погрузка", "Выгрузка", "Ожидания", "Круговой рейс, судосут", "Партий в год", "Судосуток в год", "Судов дробно"];
+  const rows = legs.map(r => { const c = legCalc(r); return [r.n, r.cls, r.vol, r.parcel, r.ln, r.bn, r.vl, r.vb, r.ice, r.vi, r.mg, r.load, r.disch, r.wait, c.round.toFixed(2), c.cargoes.toFixed(1), c.dd.toFixed(0), c.ships.toFixed(3)]; });
+  const csv = "﻿" + [head, ...rows].map(r => r.map(x => `"${(typeof x === "number" || /^-?\d+(\.\d+)?$/.test(x) ? String(x).replace(".", ",") : String(x)).replace(/"/g, '""')}"`).join(";")).join("\r\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "flotometr.csv"; a.click();
+};
+$("copy").onclick = async () => { try { await navigator.clipboard.writeText(summary()); $("copied").textContent = "Скопировано"; } catch (_) { $("copied").textContent = "Буфер обмена недоступен — используйте CSV"; } setTimeout(() => $("copied").textContent = "", 2500); };
+$("add").onclick = () => { legs.push({ n: "Новое плечо", cls: legs[0] ? legs[0].cls : "Конвенциональный", vol: 1000000, parcel: 70000, ln: 3000, bn: 3000, vl: 15, vb: 15, ice: 0, vi: 9, mg: 5, load: 1.5, disch: 1.5, wait: 1 }); draw(); };
+$("pTrans").onclick = () => { legs = JSON.parse(JSON.stringify(PRESETS.trans)); draw(); };
+$("pDirect").onclick = () => { legs = JSON.parse(JSON.stringify(PRESETS.direct)); draw(); };
+["avail", "res"].forEach(id => $(id).addEventListener("input", calc));
+$("unit").addEventListener("change", draw);
+draw();
+</script></body></html>

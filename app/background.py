@@ -1,4 +1,4 @@
-"""Фоновые задачи: сбор новостей из RSS и поток AIS (aisstream.io).
+"""Фоновые задачи: сбор новостей из RSS и живые суда AIS (Digitraffic, Kystverket, aisstream.io).
 
 Запускаются в одном воркере uvicorn — тот, кто первым захватил файловую блокировку.
 """
@@ -77,9 +77,11 @@ def _news_loop():
 
 # ---------- AIS ----------
 
-AIS = {"connected": False, "error": None, "msgs": 0}
-# Типы судов по ITU: 70–79 грузовые, 80–89 танкеры (в т.ч. газовозы)
-KEEP_TYPES = set(range(70, 90))
+KEEP_TYPES = set(range(70, 90))   # 7x — грузовые, 8x — танкеры и газовозы
+AIS_LOCK = threading.Lock()
+AIS_CACHE = {}    # mmsi -> {name, type, dest, lat, lon, sog, cog, ts, src}
+AIS_SRC = {}      # источник -> {ok, error, at, msgs}
+AIS_TTL = 6 * 3600
 
 
 def ais_key():
@@ -87,66 +89,194 @@ def ais_key():
     return security.decrypt(enc) if enc else None
 
 
+def _src(name, ok, error=None, add=0):
+    st = AIS_SRC.setdefault(name, {"ok": False, "error": None, "at": 0, "msgs": 0})
+    st.update(ok=ok, error=(str(error)[:200] if error else None), at=time.time())
+    st["msgs"] += add
+
+
+def _upd(mmsi, src, **kw):
+    """Обновить судно в общем кэше. Позиция (lat/lon) ставит отметку времени."""
+    try:
+        mmsi = int(mmsi)
+    except (TypeError, ValueError):
+        return
+    if not (100000000 <= mmsi <= 999999999):
+        return
+    kw = {k: v for k, v in kw.items() if v is not None}
+    with AIS_LOCK:
+        v = AIS_CACHE.setdefault(mmsi, {})
+        v.update(kw)
+        if "lat" in kw:
+            v["src"] = src
+            v.setdefault("ts", time.time())
+
+
+def _flush_loop():
+    while True:
+        time.sleep(30)
+        _flush_once()
+
+
+def _flush_once():
+    if True:
+        try:
+            now = time.time()
+            with AIS_LOCK:
+                for k in [k for k, x in AIS_CACHE.items() if x.get("ts", now) < now - AIS_TTL]:
+                    AIS_CACHE.pop(k, None)
+                rows = [(k, (x.get("name") or "").strip()[:40], x.get("type"), (x.get("dest") or "").strip()[:40],
+                         x["lat"], x["lon"], x.get("sog"), x.get("cog"), x["ts"])
+                        for k, x in AIS_CACHE.items()
+                        if x.get("type") in KEEP_TYPES and x.get("lat") is not None
+                        and -90 <= x["lat"] <= 90 and -180 <= x["lon"] <= 180]
+            c = db.conn()
+            c.execute("BEGIN")
+            c.executemany("INSERT INTO ais(mmsi,name,shiptype,dest,lat,lon,sog,cog,ts) VALUES(?,?,?,?,?,?,?,?,?) "
+                          "ON CONFLICT(mmsi) DO UPDATE SET name=excluded.name, shiptype=excluded.shiptype, "
+                          "dest=excluded.dest, lat=excluded.lat, lon=excluded.lon, sog=excluded.sog, "
+                          "cog=excluded.cog, ts=excluded.ts", rows)
+            c.execute("DELETE FROM ais WHERE ts < ?", (now - AIS_TTL,))
+            c.execute("COMMIT")
+            db.set_setting("ais_status", {"connected": any(v.get("ok") for v in AIS_SRC.values()),
+                                          "vessels": len(rows), "sources": AIS_SRC, "at": now})
+        except Exception as e:  # noqa: BLE001
+            try:
+                db.conn().execute("ROLLBACK")
+            except Exception:
+                pass
+            print("ais flush:", e, flush=True)
+
+
+# --- Источник 1: Digitraffic (Финляндия) — открытые данные, без ключа, Балтика ---
+DT = "https://meri.digitraffic.fi/api/ais/v1"
+
+
+def _dt_get(path):
+    import gzip
+    import urllib.request
+    req = urllib.request.Request(DT + path, headers={"Digitraffic-User": "Lotsman/lotsmanai.com",
+                                                     "Accept-Encoding": "gzip", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        raw = r.read()
+        if r.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+    return json.loads(raw)
+
+
+def _digitraffic_loop():
+    last_meta = 0
+    while True:
+        try:
+            if time.time() - last_meta > 30 * 60:
+                for m in _dt_get("/vessels"):
+                    _upd(m.get("mmsi"), "digitraffic", name=m.get("name"), type=m.get("shipType"),
+                         dest=m.get("destination"))
+                last_meta = time.time()
+            data = _dt_get("/locations")
+            n = 0
+            for f in data.get("features") or []:
+                pr = f.get("properties") or {}
+                co = (f.get("geometry") or {}).get("coordinates") or [None, None]
+                if co[0] is None:
+                    continue
+                ts = (pr.get("timestampExternal") or 0) / 1000 or time.time()
+                if ts < time.time() - AIS_TTL:
+                    continue
+                _upd(pr.get("mmsi") or f.get("mmsi"), "digitraffic", lat=co[1], lon=co[0],
+                     sog=pr.get("sog"), cog=pr.get("cog"), ts=ts)
+                n += 1
+            _src("digitraffic", True, add=n)
+        except Exception as e:  # noqa: BLE001
+            _src("digitraffic", False, e)
+        time.sleep(90)
+
+
+# --- Источник 2: Kystverket (Норвегия) — открытый поток NMEA без регистрации, побережье Норвегии и Шпицберген ---
+KYST = ("153.44.253.27", 5631)
+
+
+def _ais_decoded(d, src):
+    t = d.get("msg_type")
+    if t in (1, 2, 3, 18, 19, 27):
+        lat, lon = d.get("lat"), d.get("lon")
+        if lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180:
+            return
+        sog = d.get("speed")
+        _upd(d.get("mmsi"), src, lat=lat, lon=lon, sog=sog if sog is not None and sog < 102.2 else None,
+             cog=d.get("course"), ts=time.time())
+        if t == 19 and d.get("ship_type"):
+            _upd(d.get("mmsi"), src, type=int(d["ship_type"]), name=d.get("shipname"))
+    elif t == 5:
+        _upd(d.get("mmsi"), src, type=int(d.get("ship_type") or 0), name=d.get("shipname"), dest=d.get("destination"))
+    elif t == 24:
+        if d.get("shipname"):
+            _upd(d.get("mmsi"), src, name=d.get("shipname"))
+        if d.get("ship_type"):
+            _upd(d.get("mmsi"), src, type=int(d["ship_type"]))
+
+
+def _nmea_stream(host, port, src):
+    from pyais.stream import TCPConnection
+    n = 0
+    for msg in TCPConnection(host, port=port):
+        try:
+            d = msg.decode().asdict()
+        except Exception:  # noqa: BLE001
+            continue
+        _ais_decoded(d, src)
+        n += 1
+        if n % 500 == 0:
+            _src(src, True, add=500)
+
+
+def _kystverket_loop():
+    while True:
+        try:
+            _src("kystverket", True)
+            _nmea_stream(*KYST, "kystverket")
+            _src("kystverket", False, "поток закрыт сервером")
+        except Exception as e:  # noqa: BLE001
+            _src("kystverket", False, e)
+        time.sleep(30)
+
+
+# --- Источник 3: aisstream.io — глобальный, нужен ключ (выдача новых ключей сейчас закрыта) ---
 def _ais_loop():
     from websockets.sync.client import connect
     cache, last_flush = {}, time.time()
     while True:
         key = ais_key()
         if not key:
-            AIS.update(connected=False, error=None)
-            time.sleep(30)
+            AIS_SRC.pop("aisstream", None)
+            time.sleep(60)
             continue
         try:
             with connect("wss://stream.aisstream.io/v0/stream", open_timeout=15, close_timeout=5,
                          max_size=2 ** 22) as ws:
                 ws.send(json.dumps({"APIKey": key, "BoundingBoxes": [[[-90, -180], [90, 180]]],
                                     "FilterMessageTypes": ["PositionReport", "ShipStaticData"]}))
-                AIS.update(connected=True, error=None)
+                _src("aisstream", True)
                 while True:
                     if ais_key() != key:
                         break
                     raw = ws.recv(timeout=60)
-                    AIS["msgs"] += 1
                     m = json.loads(raw)
                     meta = m.get("MetaData") or {}
                     mmsi = meta.get("MMSI")
-                    if not mmsi:
-                        continue
-                    v = cache.setdefault(mmsi, {})
                     msg = m.get("Message") or {}
                     if m.get("MessageType") == "ShipStaticData":
                         sd = msg.get("ShipStaticData") or {}
-                        v["type"] = sd.get("Type")
-                        v["dest"] = (sd.get("Destination") or "").strip()[:40]
-                        v["name"] = (sd.get("Name") or meta.get("ShipName") or "").strip()
+                        _upd(mmsi, "aisstream", type=sd.get("Type"), dest=sd.get("Destination"),
+                             name=sd.get("Name") or meta.get("ShipName"))
                     elif m.get("MessageType") == "PositionReport":
                         pr = msg.get("PositionReport") or {}
-                        v.update(lat=meta.get("latitude"), lon=meta.get("longitude"),
-                                 sog=pr.get("Sog"), cog=pr.get("Cog"), ts=time.time())
-                        v.setdefault("name", (meta.get("ShipName") or "").strip())
-                    if time.time() - last_flush > 20:
-                        rows = [(k, x.get("name"), x.get("type"), x.get("dest"), x["lat"], x["lon"], x.get("sog"),
-                                 x.get("cog"), x["ts"]) for k, x in cache.items()
-                                if x.get("type") in KEEP_TYPES and x.get("lat") is not None]
-                        c = db.conn()
-                        c.execute("BEGIN")
-                        c.executemany("INSERT INTO ais(mmsi,name,shiptype,dest,lat,lon,sog,cog,ts) VALUES(?,?,?,?,?,?,?,?,?) "
-                                      "ON CONFLICT(mmsi) DO UPDATE SET name=excluded.name, shiptype=excluded.shiptype, "
-                                      "dest=excluded.dest, lat=excluded.lat, lon=excluded.lon, sog=excluded.sog, "
-                                      "cog=excluded.cog, ts=excluded.ts", rows)
-                        c.execute("DELETE FROM ais WHERE ts < ?", (time.time() - 6 * 3600,))
-                        c.execute("COMMIT")
-                        # держим кэш компактным
-                        old = time.time() - 6 * 3600
-                        for k in [k for k, x in cache.items() if x.get("ts", time.time()) < old]:
-                            cache.pop(k, None)
-                        last_flush = time.time()
-                        db.set_setting("ais_status", {"connected": True, "error": None, "msgs": AIS["msgs"],
-                                                      "vessels": len(rows), "at": last_flush})
+                        _upd(mmsi, "aisstream", lat=meta.get("latitude"), lon=meta.get("longitude"),
+                             sog=pr.get("Sog"), cog=pr.get("Cog"), ts=time.time())
+                    AIS_SRC["aisstream"]["msgs"] += 1
         except Exception as e:
-            AIS.update(connected=False, error=str(e)[:200])
-            db.set_setting("ais_status", {"connected": False, "error": AIS["error"], "at": time.time()})
-            time.sleep(20)
+            _src("aisstream", False, e)
+            time.sleep(30)
 
 
 KB_SEED_DIR = os.path.join(os.path.dirname(__file__), "kb_seed")
@@ -193,6 +323,44 @@ def _kb_loop():
         time.sleep(120)
 
 
+SEED_DIR = os.path.join(os.path.dirname(__file__), "community_seed")
+COMMUNITY_SEED = [
+    ("seed_flotometr_v1", "flotometr.html", "Флотометр",
+     "Потребность во флоте в судосутках под годовой план вывоза: прямая схема или перевалка через хаб "
+     "(челнок ледового класса + магистраль). По каждому плечу — гружёный и балластный переходы, ледовый участок "
+     "со своей скоростью, морской запас, погрузка, выгрузка, ожидания и проводка; круговой рейс, рейсы на судно, "
+     "партии и судосутки в год, флот по классам с резервом, чувствительность к длительности рейса, выгрузка CSV. "
+     "Ключевые слова: флотометр, флот, судосутки, перевалка, хаб, челнок, магистраль, лёд, газовоз, танкер."),
+]
+
+
+def seed_community_once():
+    """Публикует в библиотеке сообщества стартовые проекты от имени администратора (один раз)."""
+    admin = db.one("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")
+    if not admin:
+        return False
+    for flag, fname, title, desc in COMMUNITY_SEED:
+        if db.get_setting(flag):
+            continue
+        with open(os.path.join(SEED_DIR, fname), encoding="utf-8") as f:
+            page = f.read()
+        now = db.now()
+        db.run("INSERT INTO programs(user_id,title,description,html,shared,created_at,updated_at) VALUES(?,?,?,?,1,?,?)",
+               (admin["id"], title, desc, page, now, now))
+        db.set_setting(flag, True)
+    return True
+
+
+def _seed_loop():
+    while True:
+        try:
+            if seed_community_once():
+                return
+        except Exception as e:  # noqa: BLE001
+            print("seed:", e, flush=True)
+        time.sleep(120)
+
+
 def start():
     """Захватить блокировку и запустить фоновые потоки (только в одном процессе)."""
     global _lock_file
@@ -204,5 +372,9 @@ def start():
         return False
     threading.Thread(target=_news_loop, daemon=True, name="news").start()
     threading.Thread(target=_ais_loop, daemon=True, name="ais").start()
+    threading.Thread(target=_digitraffic_loop, daemon=True, name="ais-digitraffic").start()
+    threading.Thread(target=_kystverket_loop, daemon=True, name="ais-kystverket").start()
+    threading.Thread(target=_flush_loop, daemon=True, name="ais-flush").start()
+    threading.Thread(target=_seed_loop, daemon=True, name="seed").start()
     threading.Thread(target=_kb_loop, daemon=True, name="kb").start()
     return True

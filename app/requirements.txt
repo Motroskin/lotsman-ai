@@ -7,3 +7,4 @@ cryptography>=43
 searoute>=1.6
 feedparser>=6.0
 websockets>=13
+pyais>=2.8

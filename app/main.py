@@ -749,7 +749,7 @@ def sea_route(r: RouteIn, u=Depends(current_user)):
 def ais(u=Depends(current_user)):
     rows = db.q("SELECT mmsi,name,shiptype,dest,lat,lon,sog,cog,ts FROM ais WHERE ts>? ORDER BY ts DESC LIMIT 6000",
                 (time.time() - 3 * 3600,))
-    return {"enabled": bool(db.get_setting("aisstream_key_enc")), "status": db.get_setting("ais_status"),
+    return {"enabled": True, "status": db.get_setting("ais_status"),
             "vessels": rows}
 
 
