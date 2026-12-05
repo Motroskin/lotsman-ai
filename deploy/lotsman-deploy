@@ -1,0 +1,23 @@
+#!/bin/sh
+# Забирает обновления из GitHub и перезапускает платформу, если код изменился
+REPO=https://github.com/Motroskin/lotsman-ai.git
+DIR=/opt/lotsman
+LOG=/var/log/lotsman-deploy.log
+CHANGED=$FORCE
+if [ ! -f "$DIR/docker-compose.yml" ]; then
+  rm -rf "$DIR"
+  git clone -q "$REPO" "$DIR" || exit 0
+  CHANGED=1
+else
+  cd "$DIR" || exit 0
+  OLD=$(git rev-parse HEAD 2>/dev/null)
+  git fetch -q origin main && git reset -q --hard origin/main
+  [ "$OLD" != "$(git rev-parse HEAD)" ] && CHANGED=1
+fi
+cd "$DIR" || exit 0
+cp /opt/lotsman-data/.env "$DIR/.env"
+if [ -n "$CHANGED" ] || [ -z "$(docker compose ps -q app 2>/dev/null)" ]; then
+  echo "== $(date -u) deploy $(git rev-parse --short HEAD)" >> "$LOG"
+  docker compose up -d --build --remove-orphans >> "$LOG" 2>&1 || echo "!! deploy failed, see $LOG"
+  docker image prune -f >/dev/null 2>&1
+fi
