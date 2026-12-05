@@ -31,9 +31,8 @@ db.init()
 def _start_background():
     background.start()
 
-MAIN_CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
-            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-            "img-src 'self' data: blob: https://*.basemaps.cartocdn.com; font-src 'self' data: https://cdn.jsdelivr.net; "
+MAIN_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob: https://tile.openstreetmap.org; font-src 'self' data:; "
             "connect-src 'self'; frame-src 'self'; "
             "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
 SANDBOX_CSP = ("sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; form-action 'none'; "

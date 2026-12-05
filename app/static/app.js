@@ -159,16 +159,34 @@ function fillAuth(card, st, mode) {
     h("p", { class: "fine" }, "Платформа работает с открытыми данными и обезличенными подходами. Не загружайте коммерческую тайну. Пароль восстанавливает администратор."));
   setTimeout(() => form.querySelector("input")?.focus(), 50);
 }
-function baseTiles(map) {
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    { subdomains: "abcd", maxZoom: 12, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © <a href="https://carto.com/attributions">CARTO</a>' }).addTo(map);
+/* Подложка «морская карта»: суша Natural Earth + сетка координат, без внешних тайлов */
+let LAND = null;
+async function chartBase(map) {
+  map.getContainer().classList.add("chart");
+  map.attributionControl.setPrefix(false);
+  map.attributionControl.addAttribution("Суша: Natural Earth");
+  const r = L.canvas({ padding: .5 });
+  const grat = [];
+  for (let lat = -60; lat <= 80; lat += 20) grat.push(L.polyline([[lat, -540], [lat, 540]], { renderer: r, color: "#173350", weight: 1, dashArray: "2 6", interactive: false }));
+  for (let lon = -540; lon <= 540; lon += 30) grat.push(L.polyline([[-85, lon], [85, lon]], { renderer: r, color: "#173350", weight: 1, dashArray: "2 6", interactive: false }));
+  L.layerGroup(grat).addTo(map);
+  try {
+    if (!LAND) LAND = await (await fetch("/static/geo/land.json")).json();
+    [-360, 0, 360].forEach(dx => L.geoJSON(LAND, { renderer: r, interactive: false,
+      coordsToLatLng: c => L.latLng(c[1], c[0] + dx),
+      style: { color: "#2B4F73", weight: .7, fillColor: "#183450", fillOpacity: 1 } }).addTo(map));
+  } catch (_) {}
+}
+function osmDetail() {
+  return L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 14, className: "osm-dark",
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">участники OpenStreetMap</a>' });
 }
 async function drawHeroMap() {
   if (!window.L) return setTimeout(drawHeroMap, 100);
   if (heroMap) { heroMap.remove(); heroMap = null; }
   heroMap = L.map("heromap", { zoomControl: false, attributionControl: true, dragging: false, scrollWheelZoom: false, doubleClickZoom: false,
     boxZoom: false, keyboard: false, touchZoom: false, worldCopyJump: true }).setView([28, 40], window.innerWidth > 900 ? 2.6 : 1.6);
-  baseTiles(heroMap);
+  await chartBase(heroMap);
   try {
     const routes = await (await fetch("/static/geo/hero_routes.json")).json();
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -420,8 +438,10 @@ async function viewMap() {
   const panel = h("div", { class: "mappanel" });
   $main.replaceChildren(h("div", { class: "mapwrap" }, h("div", { id: "worldmap" }), panel));
   if (!window.L) { await new Promise(r => setTimeout(r, 300)); if (!window.L) { panel.textContent = "Не загрузилась библиотека карты."; return; } }
-  worldMap = L.map("worldmap", { worldCopyJump: true, preferCanvas: true, zoomControl: true, minZoom: 2 }).setView([30, 30], 3);
-  baseTiles(worldMap);
+  worldMap = L.map("worldmap", { worldCopyJump: true, preferCanvas: true, zoomControl: false, minZoom: 2, maxZoom: 13 }).setView([30, 30], 3);
+  L.control.zoom({ position: "topright", zoomInTitle: "Приблизить", zoomOutTitle: "Отдалить" }).addTo(worldMap);
+  await chartBase(worldMap);
+  const detail = osmDetail();
   const [terminals, chokes] = await Promise.all([fetch("/static/geo/terminals.json").then(r => r.json()), fetch("/static/geo/chokepoints.json").then(r => r.json())]);
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const layers = {
@@ -432,11 +452,12 @@ async function viewMap() {
     chokes: L.layerGroup(chokes.map(c => L.circleMarker([c.lat, c.lon], { radius: 9, color: "#CF4A3F", weight: 2, fillOpacity: 0, dashArray: "3 3" })
       .bindPopup(`<b>${esc(c.name)}</b><br>${esc(c.note)}`))),
     ais: L.layerGroup(),
+    detail,
   };
   ["export", "import", "chokes"].forEach(k => layers[k].addTo(worldMap));
   const routeLayer = L.layerGroup().addTo(worldMap);
   const chk = (key, label, color, on) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: on, onchange: e => {
-    if (e.target.checked) { layers[key].addTo(worldMap); if (key === "ais") loadAis(); } else { worldMap.removeLayer(layers[key]); if (key === "ais") clearInterval(aisTimer); } } }),
+    if (e.target.checked) { layers[key].addTo(worldMap); if (key === "detail") layers.detail.bringToBack(); if (key === "ais") loadAis(); } else { worldMap.removeLayer(layers[key]); if (key === "ais") clearInterval(aisTimer); } } }),
     h("span", { class: "sw", style: `background:${color}` }), label);
   const aisNote = h("p", { class: "note", style: "margin:4px 0 0" });
   async function loadAis() {
@@ -492,6 +513,7 @@ async function viewMap() {
   panel.append(h("h3", {}, "Карта"), h("p", { class: "note", style: "margin:0" }, "Терминалы СПГ, узкие места и морские расстояния."),
     h("h4", {}, "Слои"), chk("export", "Экспорт СПГ", "#E8A33D", true), chk("import", "Приём СПГ", "#7FB3E0", true),
     chk("chokes", "Узкие места", "#CF4A3F", true), chk("ais", "Суда AIS (живые)", "#5E9BD1", false), aisNote,
+    chk("detail", "Подробная подложка: порты, берега", "#7f98b0", false),
     h("h4", {}, "Маршрут и расстояние"), dl, h("div", { style: "display:grid;gap:8px" }, from, to,
       h("label", { class: "row", style: "font-size:15px" }, "Скорость, уз", speed)),
     h("p", { class: "note", style: "margin:10px 0 6px" }, "Обходить:"), h("div", { class: "avoid" }, ...avoidBoxes), build, result);

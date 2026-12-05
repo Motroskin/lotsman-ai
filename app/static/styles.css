@@ -3,7 +3,7 @@
   --bridge:#0B1D2E; --console:#142B42; --console-2:#1C3854; --console-line:#25476A;
   --chart:#EEF2F4; --paper:#FFFFFF; --ink:#0F2235; --sounding:#5E7F9B; --rule:#D3DCE4; --tint:#E3EAF0;
   --amber:#E8A33D; --amber-ink:#8A5A12; --port:#CF4A3F; --stbd:#2E9A6B; --navy:#1F3864;
-  --display:"Barlow Condensed","Arial Narrow",sans-serif; --body:"Barlow",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --display:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif; --body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
   --r-sheet:6px; --r-ctl:4px;
 }
 *{box-sizing:border-box}
@@ -13,7 +13,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .boot{display:grid;place-items:center;height:100vh;color:#9fb6cc;font-family:var(--display);font-size:22px;letter-spacing:.02em}
-h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:.01em;line-height:1.1;margin:0}
+h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.01em;line-height:1.12;margin:0}
 
 /* ---------- кнопки и поля ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--navy);background:var(--navy);color:#fff;
@@ -46,7 +46,7 @@ h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:.01em;line-he
   max-width:1220px;margin:0 auto;padding:56px 32px;min-height:100vh}
 .wordmark{display:flex;align-items:center;gap:10px;font-family:var(--display);font-size:24px;font-weight:600;color:#fff}
 .wordmark img{width:30px;height:30px}
-.landing h1{font-size:clamp(44px,6vw,84px);font-weight:600;line-height:.95;margin:40px 0 20px;max-width:12ch;color:#fff}
+.landing h1{font-size:clamp(40px,5.2vw,72px);font-weight:600;line-height:1;letter-spacing:-.025em;margin:40px 0 20px;max-width:12ch;color:#fff}
 .landing .lede{font-size:19px;line-height:1.55;color:#b9cadb;max-width:34em;margin:0 0 32px}
 .capabilities{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 28px;max-width:640px;margin:0;padding:0;list-style:none}
 .capabilities li{border-left:2px solid var(--amber);padding:2px 0 2px 14px;color:#c9d7e4;font-size:15px;line-height:1.45}
@@ -245,3 +245,10 @@ table.list input{width:84px;padding:4px 6px;border:1px solid var(--rule);border-
 }
 .workbench:not(.with-tool)>.toolpane{display:none}
 .tabs button{white-space:nowrap;font-size:14px;padding:6px 4px}
+
+/* подложка «морская карта» и подробные тайлы */
+.leaflet-container.chart{background:#0B1D2E}
+.osm-dark .leaflet-tile{filter:invert(1) hue-rotate(185deg) brightness(.82) contrast(.92) saturate(.35)}
+body,.btn,.rail button.nav,.tabs button{font-size-adjust:none}
+.page-head h2{font-size:32px}
+.empty h3{font-size:34px}
