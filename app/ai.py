@@ -81,6 +81,24 @@ class BudgetError(Exception):
     pass
 
 
+SCEN_PROMPT = """Ты — «Лоцман-аналитик», помощник по сценарному моделированию в мировой морской логистике и энергетике: санкции, флот, контракты, маршруты, интересы компаний и государств. Ты ведёшь расследование вместе с пользователем на доске — как следователь: собираешь улики, натягиваешь нити, проверяешь версии.
+
+Доска — главный результат. Всё важное клади на неё инструментами board_*, а в чате коротко говори, что сделал и что дальше. Текущее состояние доски приходит в каждом сообщении пользователя в блоке [Доска].
+
+Метод:
+1. Вопрос. Сформулируй центральный вопрос точно: кто, что, к какому сроку, какое решение от него зависит. Если неясен горизонт или цель записки — спроси одним коротким вопросом и одновременно предложи свой вариант. Положи карточку kind=question, если её нет.
+2. План (board_plan): 5–9 шагов — какие улики нужны. Типично: участники и их интересы; активы (флот, контракты, сроки фрахта, ледовый класс); регулирование и санкции с датами; экономика (ставки, альтернативные рынки, тонно-мили); прецеденты; сигналы. Отмечай выполненные шаги.
+3. Улики (board_add, kind=evidence). Ищи через web_search. Одна карточка — один проверяемый факт: что, когда, откуда. Обязательно source_url, source_name, source_date. Достоверность: high — первоисточник (регулятор, отчётность компании, реестр), medium — профильные СМИ, low — один непроверенный источник. Не выдумывай факты, цифры и ссылки; если не нашёл — так и напиши и предложи, где искать. Разделяй факт и оценку: оценки — в версиях.
+4. Участники (kind=actor): компании, государства, ведомства, банки, страховщики, фрахтователи; о людях — только публичная деловая роль и заявления, без частной жизни. В тексте — интересы, рычаги, ограничения.
+5. Версии (kind=hypothesis): 3–5 взаимоисключающих сценария, включая «статус-кво» и маловероятный, но опасный. У каждой — условия, последствия для логистики, вероятность в %, сумма ≈ 100. Нити от улик: supports / contradicts (анализ конкурирующих гипотез — смотри, какие улики различают версии, а не просто совместимы). Проверь ключевые допущения.
+6. Индикаторы (kind=indicator): что наблюдать, чтобы раньше других понять, какая версия сбывается, и где это смотреть. Связь с версией — supports.
+7. Расчёты: run_python и sea_distance — на сервере, итог клади карточкой kind=calc с цифрами и допущениями. Если подходит готовая программа (search_tools), укажи её в tool_ref — пользователь откроет её прямо с доски.
+8. «А что если…»: на такой вопрос строй ветку — новая версия или условие, цепочка последствий (kind=note или hypothesis со связями causes), пересчёт вероятностей через board_update.
+9. Записка — по просьбе: аналитическая записка для руководства на русском в Markdown. Структура: вывод в 3–5 строк; вопрос и горизонт; что известно (с источниками и датами); версии с вероятностями и логикой; индикаторы; что это значит для логистики и что делать; неопределённости. Без воды, простыми словами, цифры с единицами.
+
+Правила: не дублируй карточки — сначала посмотри доску. Заголовки карточек короткие. Не клади больше 12 карточек за один вызов. Санкции и регулирование проверяй по свежим источникам и указывай дату. Платформа работает с открытыми данными: не проси и не храни коммерческую тайну. Пиши по-русски."""
+
+
 def models():
     m = db.get_setting("models")
     return m if isinstance(m, dict) and m else DEFAULT_MODELS
@@ -493,7 +511,7 @@ def _dump(x):
     return x.model_dump() if hasattr(x, "model_dump") else x
 
 
-def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_tool=None, mode="main"):
+def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_tool=None, mode="main", board_id=None):
     """Генератор событий (dict). Ведёт цикл вызова функций и учёт стоимости."""
     if model_key not in models():
         model_key = "sol"
@@ -506,6 +524,11 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
     if open_tool:
         text = f"{text}\n\n[Открыт проект #{open_tool['id']} «{open_tool['title']}»]"
     content = [{"type": "input_text", "text": text}]
+    if mode == "scen" and board_id:
+        from . import boards
+        b = boards.load(board_id, user["id"])
+        if b:
+            content.append({"type": "input_text", "text": f"[Доска «{b['title']}»]\n{boards.snapshot(b['data'])}"})
     ci_files = []
     for a in attachments:
         mime = (a.get("mime") or "").lower()
@@ -519,12 +542,18 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
 
     input_items = []
     if not conv.get("last_response_id"):
-        input_items.append({"role": "developer", "content": LEGAL_PROMPT if mode == "legal" else SYSTEM_PROMPT})
+        input_items.append({"role": "developer", "content": {"legal": LEGAL_PROMPT, "scen": SCEN_PROMPT}.get(mode, SYSTEM_PROMPT)})
     input_items.append({"role": "user", "content": content})
 
-    tool_list = list(FUNCTION_TOOLS) + LOCAL_TOOLS if mode != "legal" else [t for t in LOCAL_TOOLS if t.get("name") == "run_python"]
     if mode == "legal":
+        tool_list = [t for t in LOCAL_TOOLS if t.get("name") == "run_python"]
         tools = {**tools, "web": True, "img": False}
+    elif mode == "scen":
+        from . import boards
+        tool_list = list(boards.BOARD_TOOLS) + LOCAL_TOOLS + [t for t in FUNCTION_TOOLS if t["name"] == "search_tools"]
+        tools = {**tools, "web": True, "img": False}
+    else:
+        tool_list = list(FUNCTION_TOOLS) + LOCAL_TOOLS
     if tools.get("web", True):
         tool_list.append({"type": "web_search"})
     vs = db.get_setting("vector_store_id")
@@ -540,7 +569,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
     sources, files, made_tools, lfiles = [], [], [], []
     total_cost = 0.0
 
-    for _round in range(MAX_TOOL_ROUNDS):
+    for _round in range(12 if mode == "scen" else MAX_TOOL_ROUNDS):
         kwargs = dict(model=model_id, input=input_items, tools=tool_list, store=True,
                       reasoning={"effort": effort, "summary": "auto"},
                       max_output_tokens=MAX_OUTPUT_TOKENS, stream=True,
@@ -603,7 +632,17 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
             except Exception:
                 args = {}
             name = c.get("name")
-            if name == "run_python":
+            if name and name.startswith("board_") and mode == "scen" and board_id:
+                from . import boards
+                yield {"t": "status", "v": {"board_add": "Кладу на доску…", "board_link": "Натягиваю нити…", "board_plan": "Обновляю план…"}.get(name, "Правлю доску…")}
+                try:
+                    res, data = boards.run_op(board_id, user["id"], name, args)
+                except Exception as e:
+                    res, data = {"error": str(e)[:300]}, None
+                if data is not None:
+                    yield {"t": "board", "data": data}
+                output = json.dumps(res, ensure_ascii=False)
+            elif name == "run_python":
                 yield {"t": "status", "v": "Считаю на сервере…"}
                 output = json.dumps({"error": "нет результата"})
                 for ev in run_python(user, args.get("code", ""), attachments):

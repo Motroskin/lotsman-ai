@@ -256,7 +256,7 @@ async function routesMap(el, center, zoom, animate = true) {
 function drawHeroMap() { dropBgMaps(); const el = document.getElementById("heromap"); if (el) routesMap(el, [28, 30], window.innerWidth > 900 ? 2.7 : 1.6); }
 
 /* ---------- каркас ---------- */
-const NAV = [["home", "Главная"], ["chat", "Ассистент"], ["tools", "Проекты"], ["map", "Карта"], ["regs", "Регламенты"], ["news", "Новости"], ["knowledge", "Знания"]];
+const NAV = [["home", "Главная"], ["chat", "Ассистент"], ["tools", "Проекты"], ["map", "Карта"], ["scen", "Сценарии"], ["regs", "Регламенты"], ["news", "Новости"], ["knowledge", "Знания"]];
 let $main, $nav, $meter;
 function renderShell() {
   dropBgMaps();
@@ -288,6 +288,7 @@ function route() {
   $nav.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.id === v));
   const qs = new URLSearchParams(query || "");
   if (qs.get("t")) { const t = qs.get("t"); S.tool = { kind: t[0], id: t.slice(1) }; S.toolMax = false; }
+  if (BD.off) { BD.off(); BD.off = null; }
   if (v !== "map" && worldMap) { worldMap.remove(); worldMap = null; clearInterval(aisTimer); }
   dropBgMaps(); $wb = null; $list = null;
   if (v === "home") return viewHome();
@@ -295,6 +296,7 @@ function route() {
   if (v === "tools") return viewTools(parts[1]);
   if (v === "map") return viewMap();
   if (v === "news") return viewNews();
+  if (v === "scen") return parts[1] ? viewBoard(+parts[1]) : viewScenList();
   if (v === "regs") return viewRegs(parts[1] ? decodeURIComponent(parts[1]) : null);
   if (v === "knowledge") return viewKnowledge(parts[1] || "kb", parts[2] ? +parts[2] : null);
   if (v === "account") return viewAccount();
@@ -881,6 +883,330 @@ async function viewMap() {
   panel.append(tabBar, body);
   showTab("layers");
   loadAis();
+}
+
+/* ---------- сценарное моделирование: доска расследования ---------- */
+const BD = { off: null };
+const KIND_RU = { question: "Вопрос", plan: "План", actor: "Участник", evidence: "Улика", hypothesis: "Версия", indicator: "Индикатор", calc: "Расчёт", note: "Заметка" };
+const REL_RU = { supports: "подтверждает", contradicts: "опровергает", causes: "влияет на", involves: "касается", related: "связано" };
+const REL_HINT = { supports: "Улика говорит в пользу версии", contradicts: "Улика против версии", causes: "Одно ведёт к другому", involves: "Участник причастен", related: "Просто связь" };
+const REL_ORDER = ["supports", "contradicts", "causes", "involves", "related"];
+const RELIAB = { high: "Надёжно", medium: "Проверить", low: "Слух" };
+const SCEN_EXAMPLES = [
+  "Уйдёт ли иностранный судовладелец с ледовым СПГ-флотом из российских проектов в 2027 году и что будет с вывозом?",
+  "Что будет с вывозом СПГ из Арктики, если Евросоюз запретит перевалку в своих портах раньше срока?",
+  "Хватит ли ледокольного флота на круглогодичную навигацию по Севморпути к 2030 году?",
+  "Как изменятся ставки фрахта газовозов, если Ормузский пролив закроют на месяц?",
+];
+
+async function viewScenList() {
+  const q = h("textarea", { class: "sc-q", rows: 2, placeholder: "Какой вопрос расследуем? Например: уйдёт ли перевозчик из проекта и что будет с вывозом", "aria-label": "Вопрос расследования", oninput: autoGrow,
+    onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); start(); } } });
+  const start = async () => {
+    const text = q.value.trim(); if (!text) return q.focus();
+    try { const r = await api("/api/boards", { method: "POST", body: { question: text } }); S.boardKick = text; go("#/scen/" + r.id); } catch (e) { toast(e.message, true); }
+  };
+  const imp = h("input", { type: "file", accept: ".canvas,application/json", style: "display:none", onchange: async e => {
+    const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append("file", f);
+    try { const r = await api("/api/boards/import", { method: "POST", body: fd }); toast("Доска загружена из Obsidian"); go("#/scen/" + r.id); } catch (x) { toast(x.message, true); } } });
+  const grid = h("div", { class: "sc-grid" }, h("p", { class: "note" }, "Загружаю…"));
+  $main.replaceChildren(h("div", { class: "npage sc-page" },
+    h("header", { class: "sc-hero" }, h("div", { class: "sc-hero-in" },
+      h("h2", {}, "Сценарное моделирование"),
+      h("p", {}, "Доска расследования для сложных вопросов мировой логистики. Улики, участники и версии висят на доске, нити показывают, что что подтверждает. Аналитик составит план, соберёт данные с источниками, посчитает и поможет написать записку."),
+      h("div", { class: "sc-ask" }, q, h("button", { class: "btn", onclick: start }, "Начать расследование")),
+      h("div", { class: "sc-ex" }, ...SCEN_EXAMPLES.map(t => h("button", { onclick: () => { q.value = t; autoGrow.call(q); q.focus(); } }, t))))),
+    h("div", { class: "nwrap" },
+      h("div", { class: "sc-listhead" }, h("h3", {}, "Мои расследования"), h("button", { class: "btn ghost small", onclick: () => imp.click() }, "Загрузить из Obsidian"), imp),
+      grid)));
+  try {
+    const rows = await api("/api/boards");
+    grid.replaceChildren(...(rows.length ? rows.map(b => h("a", { class: "sc-card", href: "#/scen/" + b.id },
+      h("b", {}, b.title), b.question && b.question !== b.title ? h("p", {}, b.question) : null,
+      h("div", { class: "sc-stats" }, ...[["evidence", "улик"], ["actor", "участников"], ["hypothesis", "версий"]].map(([k, l]) => h("span", { class: "k-" + k }, h("i", {}), `${b.counts[k] || 0} ${l}`)), h("span", {}, `${b.links} нитей`)),
+      h("small", {}, "Изменено " + fmtWhen(b.updated_at))))
+      : [h("p", { class: "note" }, "Расследований пока нет. Задайте вопрос выше — аналитик начнёт с плана.")]));
+  } catch (e) { grid.replaceChildren(h("p", { class: "err" }, e.message)); }
+  q.focus();
+}
+
+async function viewBoard(id) {
+  let B; try { B = await api("/api/boards/" + id); } catch (e) { return pageWrap(h("p", { class: "err" }, e.message)); }
+  const data = B.data, view = { x: 0, y: 0, k: 0.8 };
+  let saveT = 0, dirty = false;
+  const save = () => { dirty = true; clearTimeout(saveT); saveT = setTimeout(async () => { dirty = false; try { await api("/api/boards/" + id, { method: "PUT", body: { data } }); } catch (e) { toast(e.message, true); } }, 600); };
+  const layer = h("div", { class: "bd-layer" });
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("class", "bd-threads");
+  const tags = h("div", { class: "bd-tags" });
+  layer.append(svg, tags);
+  const cardsBox = h("div"); layer.append(cardsBox);
+  const area = h("div", { class: "bd-area", tabindex: "0", "aria-label": "Доска расследования" }, layer);
+  const els = {};
+  const applyView = () => { layer.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`; area.classList.toggle("far", view.k < 0.4); area.style.backgroundPosition = `${view.x}px ${view.y}px`; };
+  const byId = id => data.cards.find(c => c.id === id);
+  const tilt = id => { let n = 0; for (const ch of id) n = (n * 31 + ch.charCodeAt(0)) % 997; return ((n % 25) - 12) / 10; };
+  const pin = c => { const el = els[c.id]; return { x: c.x + (c.w || 260) / 2, y: c.y + 10, h: el ? el.offsetHeight : 180 }; };
+
+  function cardEl(c) {
+    const kids = [h("span", { class: "pin", "aria-hidden": "true" }), h("div", { class: "cd-k" }, KIND_RU[c.kind] || "Заметка",
+      c.kind === "evidence" && c.source_date ? h("span", {}, c.source_date) : null,
+      c.kind === "indicator" && c.status ? h("span", { class: "st" }, c.status) : null)];
+    if (c.kind === "hypothesis" && c.probability != null) kids.push(h("div", { class: "cd-prob" }, c.probability, h("small", {}, "%")));
+    kids.push(h("h4", {}, c.title || "Без названия"));
+    if (c.text) kids.push(h("p", { class: "cd-t" }, c.text));
+    if (c.steps && c.steps.length) kids.push(h("ul", { class: "cd-steps" }, ...c.steps.map((st, i) => h("li", { class: st.done ? "done" : "" },
+      h("button", { class: "chk", "aria-label": st.done ? "Отметить невыполненным" : "Отметить выполненным", onclick: e => { e.stopPropagation(); st.done = !st.done; save(); render(); } }), st.text))));
+    if (c.source_url || c.source_name) kids.push(h("div", { class: "cd-src" }, c.source_url ? h("a", { href: c.source_url, target: "_blank", rel: "noopener noreferrer", onpointerdown: e => e.stopPropagation() }, c.source_name || new URL(c.source_url).hostname) : c.source_name));
+    if (c.kind === "evidence" && c.reliability) kids.push(h("span", { class: "stamp r-" + c.reliability }, RELIAB[c.reliability]));
+    if (c.tool_ref) kids.push(h("button", { class: "btn small cd-tool", onpointerdown: e => e.stopPropagation(), onclick: e => { e.stopPropagation(); openToolModal(c.tool_ref, c); } }, "Открыть программу"));
+    kids.push(h("span", { class: "knot", title: "Протянуть нить к другой карточке", "aria-hidden": "true" }));
+    const el = h("div", { class: "cd k-" + c.kind, "data-id": c.id, style: `left:${c.x}px;top:${c.y}px;width:${c.w || 260}px;--tilt:${tilt(c.id)}deg`, tabindex: "0",
+      onkeydown: e => { if (e.key === "Enter") editCard(c); if (e.key === "Delete") removeCard(c); } }, ...kids);
+    return el;
+  }
+  function render() {
+    for (const k in els) delete els[k];
+    cardsBox.replaceChildren(...data.cards.map(c => (els[c.id] = cardEl(c))));
+    threads();
+  }
+  function curve(a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y, dist = Math.hypot(dx, dy), sag = Math.min(90, 18 + dist * 0.12);
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + sag;
+    return { d: `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`, lx: (a.x + 2 * mx + b.x) / 4, ly: (a.y + 2 * my + b.y) / 4 };
+  }
+  function threads() {
+    const ns = "http://www.w3.org/2000/svg", paths = [], labels = [];
+    for (const l of data.links) {
+      const a = byId(l.from), b = byId(l.to); if (!a || !b) continue;
+      const cv = curve(pin(a), pin(b));
+      const sh = document.createElementNS(ns, "path"); sh.setAttribute("d", cv.d); sh.setAttribute("class", "shadow");
+      const p = document.createElementNS(ns, "path"); p.setAttribute("d", cv.d); p.setAttribute("class", "yarn r-" + l.relation);
+      paths.push(sh, p);
+      labels.push(h("button", { class: "tag r-" + l.relation, style: `left:${cv.lx}px;top:${cv.ly}px`, onclick: e => { e.stopPropagation(); linkMenu(l, e.currentTarget); }, onpointerdown: e => e.stopPropagation() }, l.label || REL_RU[l.relation]));
+    }
+    svg.replaceChildren(...paths); tags.replaceChildren(...labels);
+  }
+  function linkMenu(l, anchor) {
+    document.querySelector(".bd-menu")?.remove();
+    const r = anchor.getBoundingClientRect(), ar = area.getBoundingClientRect();
+    const left = Math.max(8, Math.min(r.left - ar.left, area.clientWidth - 290)), top = Math.min(r.bottom - ar.top + 6, area.clientHeight - 360);
+    const m = h("div", { class: "bd-menu", style: `left:${left}px;top:${Math.max(56, top)}px`, onpointerdown: e => e.stopPropagation() },
+      h("div", { class: "bd-menu-h" }, `${byId(l.from)?.title || ""} → ${byId(l.to)?.title || ""}`),
+      ...REL_ORDER.map(k => h("button", { class: (l.relation === k ? "on " : "") + "r-" + k, onclick: () => { l.relation = k; m.remove(); save(); threads(); } }, h("i", {}), REL_RU[k], h("small", {}, REL_HINT[k]))),
+      h("button", { class: "del", onclick: () => { data.links = data.links.filter(x => x !== l); m.remove(); save(); threads(); } }, "Обрезать нить"));
+    area.append(m);
+    setTimeout(() => document.addEventListener("pointerdown", function close(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener("pointerdown", close); } }), 0);
+  }
+  // --- мышь: перетаскивание карточек, нити, панорама ---
+  let drag = null, last = null;
+  const toBoard = (cx, cy) => { const r = area.getBoundingClientRect(); return { x: (cx - r.left - view.x) / view.k, y: (cy - r.top - view.y) / view.k }; };
+  area.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || e.target.closest("a,button,.bd-menu,.bd-tools")) return;
+    const knot = e.target.closest(".knot"), cd = e.target.closest(".cd");
+    const tgt = cd ? cd.dataset.id : "bg", now = performance.now();
+    const dbl = last && last.t > now - 380 && last.tgt === tgt && Math.hypot(last.x - e.clientX, last.y - e.clientY) < 8;
+    last = dbl ? null : { t: now, tgt, x: e.clientX, y: e.clientY };
+    if (dbl) {   // двойной щелчок: по карточке — править, по доске — новая заметка
+      if (cd) editCard(byId(cd.dataset.id));
+      else if (!knot) { const p = toBoard(e.clientX, e.clientY); editCard({ kind: "note", x: Math.round(p.x), y: Math.round(p.y) }, true); }
+      return;
+    }
+    if (knot && cd) {
+      const c = byId(cd.dataset.id), from = pin(c);
+      const tmp = document.createElementNS("http://www.w3.org/2000/svg", "path"); tmp.setAttribute("class", "yarn r-related tmp"); svg.append(tmp);
+      drag = { mode: "thread", c, from, tmp };
+    } else if (cd) {
+      const c = byId(cd.dataset.id), p = toBoard(e.clientX, e.clientY);
+      drag = { mode: "card", c, el: cd, dx: p.x - c.x, dy: p.y - c.y, moved: false };
+      cd.classList.add("lift");
+    } else drag = { mode: "pan", sx: e.clientX - view.x, sy: e.clientY - view.y };
+    area.setPointerCapture(e.pointerId);
+  });
+  area.addEventListener("pointermove", e => {
+    if (!drag) return;
+    if (drag.mode === "pan") { view.x = e.clientX - drag.sx; view.y = e.clientY - drag.sy; applyView(); }
+    else if (drag.mode === "card") { const p = toBoard(e.clientX, e.clientY); drag.c.x = Math.round(p.x - drag.dx); drag.c.y = Math.round(p.y - drag.dy); drag.el.style.left = drag.c.x + "px"; drag.el.style.top = drag.c.y + "px"; drag.moved = true; threads(); }
+    else { const p = toBoard(e.clientX, e.clientY); drag.tmp.setAttribute("d", curve(drag.from, p).d); }
+  });
+  area.addEventListener("pointerup", e => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (d.mode === "card") { d.el.classList.remove("lift"); if (d.moved) save(); }
+    if (d.mode === "thread") {
+      d.tmp.remove();
+      const t = document.elementsFromPoint(e.clientX, e.clientY).find(n => n.classList && n.classList.contains("cd"));
+      const to = t && byId(t.dataset.id);
+      if (to && to.id !== d.c.id && !data.links.some(l => l.from === d.c.id && l.to === to.id)) {
+        const rel = d.c.kind === "evidence" && to.kind === "hypothesis" ? "supports" : d.c.kind === "actor" ? "involves" : "related";
+        const l = { id: Math.random().toString(16).slice(2, 10), from: d.c.id, to: to.id, relation: rel, label: null };
+        data.links.push(l); save(); threads();
+        const tag = [...tags.children].pop(); if (tag) linkMenu(l, tag);
+      }
+    }
+  });
+  area.addEventListener("wheel", e => {
+    e.preventDefault();
+    const r = area.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    const k = Math.min(1.8, Math.max(0.15, view.k * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015))));
+    view.x = mx - (mx - view.x) * k / view.k; view.y = my - (my - view.y) * k / view.k; view.k = k; applyView();
+  }, { passive: false });
+  function fit(minK = 0.2) {
+    if (!data.cards.length) { view.k = 0.9; view.x = area.clientWidth / 2; view.y = area.clientHeight / 2; return applyView(); }
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    data.cards.forEach(c => { const hgt = els[c.id]?.offsetHeight || 180; x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x + (c.w || 260)); y1 = Math.max(y1, c.y + hgt); });
+    const W = area.clientWidth, H = area.clientHeight, pad = 60;
+    view.k = Math.min(1.1, Math.max(minK, Math.min((W - pad * 2) / (x1 - x0 || 1), (H - pad * 2 - 50) / (y1 - y0 || 1))));
+    view.x = (W - (x1 - x0) * view.k) / 2 - x0 * view.k; view.y = 60 + (H - 50 - (y1 - y0) * view.k) / 2 - y0 * view.k;
+    const q = data.cards.find(c => c.kind === "question");
+    if (q && view.k === minK && minK > 0.2) { view.x = W / 2 - (q.x + (q.w || 340) / 2) * view.k; view.y = H / 2 + 20 - (q.y + 60) * view.k; }
+    applyView();
+  }
+  const zoomBy = f => { const W = area.clientWidth / 2, H = area.clientHeight / 2, k = Math.min(1.8, Math.max(0.15, view.k * f)); view.x = W - (W - view.x) * k / view.k; view.y = H - (H - view.y) * k / view.k; view.k = k; applyView(); };
+
+  // --- редактирование карточки ---
+  function removeCard(c) { if (!confirmDel()) return; data.cards = data.cards.filter(x => x !== c); data.links = data.links.filter(l => l.from !== c.id && l.to !== c.id); save(); render(); }
+  function editCard(c, isNew) {
+    const f = {};
+    const fld = (label, el) => h("label", { class: "field" }, h("span", {}, label), el);
+    f.kind = h("select", { class: "inp" }, ...Object.entries(KIND_RU).map(([k, n]) => h("option", { value: k, selected: c.kind === k }, n)));
+    f.title = h("input", { class: "inp", value: c.title || "", placeholder: "Коротко: что это" });
+    f.text = h("textarea", { class: "inp", rows: 5, placeholder: "Суть, интересы участника, условия версии, что наблюдать" }, c.text || "");
+    f.source_name = h("input", { class: "inp", value: c.source_name || "", placeholder: "Издание, регулятор, отчёт" });
+    f.source_url = h("input", { class: "inp", value: c.source_url || "", placeholder: "https://…" });
+    f.source_date = h("input", { class: "inp", value: c.source_date || "", placeholder: "Дата" });
+    f.reliability = h("select", { class: "inp" }, h("option", { value: "" }, "Не оценена"), ...Object.entries({ high: "Надёжно: первоисточник", medium: "Проверить: профильные СМИ", low: "Слух: один источник" }).map(([k, n]) => h("option", { value: k, selected: c.reliability === k }, n)));
+    f.probability = h("input", { class: "inp", type: "number", min: 0, max: 100, value: c.probability ?? "", placeholder: "%" });
+    f.status = h("select", { class: "inp" }, ...["", "наблюдается", "нет", "неясно"].map(v => h("option", { value: v, selected: (c.status || "") === v }, v || "Не отмечено")));
+    f.steps = h("textarea", { class: "inp", rows: 6, placeholder: "Один шаг на строку; выполненный — с [x] в начале" }, (c.steps || []).map(s => (s.done ? "[x] " : "") + s.text).join("\n"));
+    const extra = h("div");
+    const paintExtra = () => {
+      const k = f.kind.value;
+      extra.replaceChildren(...(k === "evidence" ? [h("div", { class: "two" }, fld("Источник", f.source_name), fld("Дата", f.source_date)), fld("Ссылка", f.source_url), fld("Достоверность", f.reliability)]
+        : k === "hypothesis" ? [fld("Вероятность, %", f.probability)] : k === "indicator" ? [fld("Наблюдается ли сейчас", f.status), fld("Где смотреть (ссылка)", f.source_url)]
+        : k === "plan" ? [fld("Шаги", f.steps)] : k === "actor" || k === "calc" || k === "note" ? [fld("Ссылка", f.source_url)] : []));
+    };
+    f.kind.onchange = paintExtra; paintExtra();
+    modal(isNew ? "Новая карточка" : "Карточка", h("div", { class: "bd-edit" }, h("div", { class: "two" }, fld("Тип", f.kind), fld("Заголовок", f.title)), fld("Текст", f.text), extra), close => [
+      isNew ? null : h("button", { class: "btn danger", onclick: () => { close(); removeCard(c); } }, "Удалить"), h("span", { style: "flex:1" }),
+      h("button", { class: "btn ghost", onclick: close }, "Отмена"),
+      h("button", { class: "btn", onclick: () => {
+        const k = f.kind.value;
+        Object.assign(c, { kind: k, title: f.title.value.trim(), text: f.text.value.trim() || null, source_url: f.source_url.value.trim() || null });
+        if (k === "evidence") Object.assign(c, { source_name: f.source_name.value.trim() || null, source_date: f.source_date.value.trim() || null, reliability: f.reliability.value || null });
+        if (k === "hypothesis") c.probability = f.probability.value === "" ? null : Math.max(0, Math.min(100, +f.probability.value));
+        if (k === "indicator") c.status = f.status.value || null;
+        if (k === "plan") c.steps = f.steps.value.split("\n").map(t => t.trim()).filter(Boolean).map(t => ({ done: /^\[x\]/i.test(t), text: t.replace(/^\[[x ]\]\s*/i, "") }));
+        if (isNew) { c.id = Math.random().toString(16).slice(2, 10); c.w = k === "question" ? 340 : 260; data.cards.push(c); }
+        close(); save(); render();
+      } }, "Сохранить")]);
+    setTimeout(() => f.title.focus(), 50);
+  }
+  const addAtCenter = kind => { const p = toBoard(area.getBoundingClientRect().left + area.clientWidth / 2 - 130, area.getBoundingClientRect().top + area.clientHeight / 2 - 80); editCard({ kind, x: Math.round(p.x), y: Math.round(p.y) }, true); };
+
+  // --- программы из «Проектов» прямо на доске ---
+  async function openToolModal(ref, card) {
+    const src = ref[0] === "b" ? "/run/builtin/" + ref.slice(1) : "/run/program/" + ref.slice(1);
+    const res = h("textarea", { class: "inp", rows: 2, placeholder: "Итог расчёта, который положить на доску: цифры и допущения" });
+    const bg = modal(card?.title || "Программа", h("div", { class: "bd-toolmodal" }, h("iframe", { src, sandbox: "allow-scripts allow-downloads allow-modals", title: "Программа" }), res), close => [
+      h("a", { class: "btn ghost", href: src, target: "_blank", rel: "noopener" }, "В отдельной вкладке"), h("span", { style: "flex:1" }),
+      h("button", { class: "btn ghost", onclick: close }, "Закрыть"),
+      h("button", { class: "btn", onclick: () => {
+        const t = res.value.trim(); if (!t) return res.focus();
+        if (card && card.kind === "calc" && !card.text) card.text = t;
+        else { const p = toBoard(area.getBoundingClientRect().left + area.clientWidth / 2, area.getBoundingClientRect().top + area.clientHeight / 2); data.cards.push({ id: Math.random().toString(16).slice(2, 10), kind: "calc", title: "Расчёт: " + (card?.title || "программа"), text: t, tool_ref: ref, x: Math.round(p.x), y: Math.round(p.y), w: 260 }); }
+        close(); save(); render();
+      } }, "Положить итог на доску")]);
+    bg.classList.add("wide");
+  }
+  async function pickTool() {
+    let d; try { d = await api("/api/programs"); } catch (e) { return toast(e.message, true); }
+    const item = (ref, title, sub) => h("button", { class: "tp-item", onclick: () => { bg.remove(); openToolModal(ref, { title }); } }, h("b", {}, title), sub ? h("small", {}, sub) : null);
+    const bg = modal("Программы для расчёта", h("div", { class: "tp-list" },
+      h("div", { class: "tp-g" }, "Базовые"), ...d.builtin.map(b => item("b" + b.slug, b.title, b.description)),
+      d.mine.length ? h("div", { class: "tp-g" }, "Мои проекты") : null, ...d.mine.map(p => item("u" + p.id, p.title, (p.description || "").slice(0, 100))),
+      d.shared.length ? h("div", { class: "tp-g" }, "Библиотека сообщества") : null, ...d.shared.slice(0, 30).map(p => item("u" + p.id, p.title, (p.description || "").slice(0, 100)))),
+      close => [h("button", { class: "btn ghost", onclick: close }, "Закрыть")]);
+  }
+
+  // --- аналитик ---
+  const A = { convId: B.conv_id, busy: false, atts: [] };
+  const msgs = h("div", { class: "lg-msgs" }), atts = h("div", { class: "atts" });
+  const input = h("textarea", { placeholder: "Спросите аналитика или попросите собрать улики. «А что если…» — тоже сюда.", "aria-label": "Сообщение аналитику", oninput: autoGrow,
+    onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } } });
+  const sendB = h("button", { class: "send", "aria-label": "Отправить", onclick: () => send() }, icon("send"));
+  const fileInp = h("input", { type: "file", multiple: true, style: "display:none", accept: ".pdf,.docx,.txt,.md,.xlsx,.csv,.png,.jpg,.jpeg", onchange: async e => {
+    for (const fl of e.target.files) { const pill = h("span", { class: "att" }, "Загружаю " + fl.name); atts.append(pill); const fd = new FormData(); fd.append("file", fl);
+      try { const r = await api("/api/upload", { method: "POST", body: fd }); A.atts.push(r); pill.textContent = r.filename; } catch (x) { pill.remove(); toast(x.message, true); } } } });
+  const QUICK = [["План расследования", "Составь план расследования по вопросу на доске: какие улики нужны и где их искать. Запиши план на доску."],
+    ["Собрать улики", "Иди по плану: найди улики с источниками и датами, положи на доску участников и факты, отметь выполненные шаги."],
+    ["Версии", "Сформулируй 3–5 версий с вероятностями, протяни нити от улик (подтверждает или опровергает) и добавь индикаторы."],
+    ["А что если…", null], ["Посчитать", "Что здесь стоит посчитать? Предложи расчёт (флот, судосутки, тонно-мили, расстояния), выполни его и положи итог на доску."],
+    ["Записка", "Напиши аналитическую записку для руководства по этой доске."]];
+  const quick = h("div", { class: "sc-quick" }, ...QUICK.map(([l, t]) => h("button", { onclick: () => { if (t) send(t); else { input.value = "А что если "; autoGrow.call(input); input.focus(); } } }, l)));
+  const wordBtn = (text) => h("button", { class: "btn ghost small sc-word", onclick: async () => {
+    try { const r = await fetch("/api/docx", { method: "POST", credentials: "same-origin", headers: { "X-Lotsman": "1", "Content-Type": "application/json" }, body: JSON.stringify({ title: B.title, markdown: text }) });
+      if (!r.ok) throw new Error("Не удалось собрать документ"); const bl = await r.blob(); h("a", { href: URL.createObjectURL(bl), download: safeName(B.title) + ".docx" }).click(); } catch (e) { toast(e.message, true); } } }, icon("dl"), "В Word");
+  const asstMsg = (content, meta) => { const w = renderMsg("assistant", content, meta || {}); if ((content || "").length > 700) w.querySelector(".bubble").append(wordBtn(content)); return w; };
+  async function loadConv() {
+    msgs.replaceChildren();
+    if (!A.convId) { msgs.append(h("div", { class: "lg-hello" }, h("b", {}, "Аналитик"),
+      h("p", {}, "Начнём с плана: уточню вопрос и горизонт, затем соберу улики с источниками, разложу участников и их интересы, предложу версии с вероятностями и индикаторы. Карточки можно двигать, править двойным щелчком и связывать нитями — тяните за узелок в углу карточки."),
+      h("p", { class: "lg-disc" }, "Факты — только с источником и датой. Оценки помечаются как оценки."))); return; }
+    try { const c = await api("/api/conversations/" + A.convId); c.messages.forEach(m => msgs.append(m.role === "user" ? renderMsg("user", m.content, m.meta) : asstMsg(m.content, m.meta))); msgs.scrollTop = msgs.scrollHeight; } catch (e) { A.convId = null; loadConv(); }
+  }
+  async function send(prefill) {
+    const text = (prefill || input.value).trim();
+    if (!text || A.busy) return;
+    if (!S.me.ai_ready) return toast("ИИ ещё не подключён администратором", true);
+    if (dirty) { clearTimeout(saveT); dirty = false; try { await api("/api/boards/" + id, { method: "PUT", body: { data } }); } catch (_) {} }
+    A.busy = true; sendB.disabled = true; msgs.querySelector(".lg-hello")?.remove();
+    msgs.append(renderMsg("user", text, { files: A.atts.map(a => a.filename) })); if (!prefill) { input.value = ""; autoGrow.call(input); }
+    const ids = A.atts.map(a => a.id); A.atts = []; atts.replaceChildren();
+    const bubble = h("div", { class: "bubble" }), status = h("div", { class: "status" }, h("span", { class: "dot" }), h("span", {}, "Изучаю доску…"));
+    const wrap = h("div", { class: "msg assistant" }, bubble, status); msgs.append(wrap); msgs.scrollTop = msgs.scrollHeight;
+    let acc = "", raf = 0; const paint = () => { raf = 0; bubble.innerHTML = md(acc); msgs.scrollTop = msgs.scrollHeight; };
+    try {
+      await sse("/api/chat", { mode: "scen", board_id: id, conv_id: A.convId, text, model: S.model, effort: S.effort === "low" ? "medium" : S.effort, tools: { web: true, kb: true }, attachments: ids }, ev => {
+        if (ev.t === "conv") A.convId = ev.id;
+        else if (ev.t === "delta") { acc += ev.v; status.lastChild.textContent = "Пишу…"; if (!raf) raf = requestAnimationFrame(paint); }
+        else if (ev.t === "status") status.lastChild.textContent = ev.v;
+        else if (ev.t === "board") { data.cards = ev.data.cards; data.links = ev.data.links; render(); area.classList.add("pulse"); setTimeout(() => area.classList.remove("pulse"), 700); }
+        else if (ev.t === "lfile") { bubble.append(...lfilesBlock([ev])); }
+        else if (ev.t === "done") { status.remove(); paint(); decorate(wrap, ev); if (acc.length > 700) bubble.append(wordBtn(acc)); if (ev.budget) { S.me.budget = ev.budget; paintMeter(); } }
+        else if (ev.t === "error") { status.remove(); bubble.append(h("div", { class: "err" }, ev.v)); }
+      });
+    } catch (e) { status.remove(); bubble.append(h("div", { class: "err" }, e.message)); }
+    if (status.isConnected) status.remove();
+    A.busy = false; sendB.disabled = false;
+  }
+  const chat = h("aside", { class: "lg sc-chat" },
+    h("div", { class: "lg-head" }, h("span", { class: "lg-title" }, "Аналитик"), h("span", { style: "flex:1" }),
+      h("button", { class: "iconbtn sc-close", "aria-label": "Скрыть аналитика", onclick: () => root.classList.remove("chat-open") }, icon("close")),
+      h("button", { class: "btn ghost small", title: "Начать разговор заново; доска останется", onclick: async () => { if (A.busy) return; await api(`/api/boards/${id}/reset-chat`, { method: "POST" }); A.convId = null; loadConv(); } }, "Новый разговор")),
+    msgs,
+    h("div", { class: "lg-compose" }, quick, atts, input, h("div", { class: "row", style: "flex-wrap:nowrap" },
+      h("button", { class: "iconbtn", title: "Приложить документ или таблицу", "aria-label": "Приложить файл", onclick: () => fileInp.click() }, icon("clip")), fileInp,
+      h("span", { class: "note", style: "font-size:12.5px" }, "Ищет в интернете и считает на сервере"), h("span", { style: "flex:1" }), sendB)));
+
+  // --- панель доски ---
+  const titleInp = h("input", { class: "bd-title", value: B.title, "aria-label": "Название расследования", onchange: async e => { const t = e.target.value.trim(); if (t) { B.title = t; await api("/api/boards/" + id, { method: "PUT", body: { title: t } }); } } });
+  const tb = (label, kind) => h("button", { class: "k-" + kind, onclick: () => addAtCenter(kind) }, h("i", {}), label);
+  const bar = h("div", { class: "bd-tools" },
+    h("a", { class: "bd-back", href: "#/scen", "aria-label": "Все расследования" }, "‹"), titleInp,
+    h("div", { class: "bd-add" }, tb("Улика", "evidence"), tb("Участник", "actor"), tb("Версия", "hypothesis"), tb("Индикатор", "indicator"), tb("Заметка", "note")),
+    h("span", { style: "flex:1" }),
+    h("button", { class: "bd-btn", onclick: pickTool }, "Программы"),
+    h("a", { class: "bd-btn", href: `/api/boards/${id}/canvas`, title: "Выгрузить доску в Obsidian Canvas" }, "В Obsidian"),
+    h("button", { class: "bd-btn sc-toggle", onclick: () => root.classList.toggle("chat-open") }, "Аналитик"));
+  const zoomCtl = h("div", { class: "bd-zoom" }, h("button", { "aria-label": "Приблизить", onclick: () => zoomBy(1.2) }, "+"), h("button", { "aria-label": "Отдалить", onclick: () => zoomBy(1 / 1.2) }, "−"), h("button", { onclick: () => fit() }, "Вся доска"));
+  const legend = h("div", { class: "bd-legend" }, ...REL_ORDER.slice(0, 4).map(k => h("span", { class: "r-" + k }, h("i", {}), REL_RU[k])));
+  const root = h("div", { class: "sc" }, h("div", { class: "sc-board" }, area, bar, zoomCtl, legend), chat);
+  $main.replaceChildren(root);
+  render(); applyView(); requestAnimationFrame(() => fit(0.62)); loadConv();
+  const onKey = e => { if (e.target.closest("input,textarea,select")) return; if (e.key === "f") fit(); };
+  document.addEventListener("keydown", onKey);
+  BD.off = () => document.removeEventListener("keydown", onKey);
+  if (S.boardKick) { const q = S.boardKick; S.boardKick = null; send(`Начинаем расследование. Вопрос: «${q}». Уточни, если нужно, горизонт и цель, и составь план расследования на доске. Затем начни собирать первые улики и участников.`); }
 }
 
 /* ---------- регламенты: каталог, образцы и юрист ---------- */

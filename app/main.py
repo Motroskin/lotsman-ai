@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, background, db, security
+from . import ai, background, boards, db, security
 
 BASE = Path(__file__).parent
 STATIC = BASE / "static"
@@ -195,7 +195,7 @@ def me(u=Depends(current_user)):
 @app.get("/api/conversations")
 def conversations(mode: str = "main", u=Depends(current_user)):
     return db.q("SELECT id,title,model,updated_at FROM conversations WHERE user_id=? AND mode=? ORDER BY updated_at DESC LIMIT 200",
-                (u["id"], "legal" if mode == "legal" else "main"))
+                (u["id"], mode if mode in ("legal", "scen") else "main"))
 
 
 # ---------- регламенты ----------
@@ -241,11 +241,8 @@ def reg_template(tid: str, u=Depends(current_user)):
     return t
 
 
-@app.get("/api/regs/template/{tid}/docx")
-def reg_template_docx(tid: str, u=Depends(current_user)):
-    t = next((t for t in _templates() if t["id"] == tid), None)
-    if not t:
-        raise HTTPException(404)
+def md_to_docx(title, body):
+    """Markdown → DOCX: заголовки, списки, чек-листы, таблицы, жирный, ссылки, цитаты."""
     from docx import Document
     from docx.shared import Pt
     doc = Document()
@@ -253,11 +250,13 @@ def reg_template_docx(tid: str, u=Depends(current_user)):
     st.font.name, st.font.size = "Calibri", Pt(11)
 
     def runs(par, text):
+        text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1 (\2)", text)
+        text = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", text).replace("`", "")
         for i, part in enumerate(re.split(r"\*\*", text)):
             if part:
                 par.add_run(part).bold = i % 2 == 1
 
-    lines, i = t["body"].splitlines(), 0
+    lines, i = (body or "").splitlines(), 0
     while i < len(lines):
         ln = lines[i].rstrip()
         if ln.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|$", lines[i + 1].strip()):
@@ -272,16 +271,21 @@ def reg_template_docx(tid: str, u=Depends(current_user)):
                 for ci, c in enumerate(r):
                     runs(tb.cell(ri, ci).paragraphs[0], c)
             continue
-        if ln.startswith("# "):
-            doc.add_heading(ln[2:], level=1)
+        m = re.match(r"^(#{1,4}) (.+)", ln)
+        if m:
+            doc.add_heading(re.sub(r"\*\*", "", m.group(2)), level=min(len(m.group(1)), 3))
         elif ln.startswith("> "):
             p = doc.add_paragraph()
             r = p.add_run(ln[2:])
             r.italic = True
+        elif re.match(r"^\s*[-*] \[[ xX]\] ", ln):
+            runs(doc.add_paragraph(style="List Bullet"), ("☑ " if re.search(r"\[[xX]\]", ln[:8]) else "☐ ") + re.sub(r"^\s*[-*] \[[ xX]\] ", "", ln))
         elif re.match(r"^\s*[-*] ", ln):
             runs(doc.add_paragraph(style="List Bullet"), re.sub(r"^\s*[-*] ", "", ln))
-        elif re.match(r"^\d+\. ", ln):
-            runs(doc.add_paragraph(style="List Number"), re.sub(r"^\d+\. ", "", ln))
+        elif re.match(r"^\d+[.)] ", ln):
+            runs(doc.add_paragraph(style="List Number"), re.sub(r"^\d+[.)] ", "", ln))
+        elif re.match(r"^-{3,}$", ln):
+            pass
         elif ln:
             runs(doc.add_paragraph(), ln)
         i += 1
@@ -289,8 +293,131 @@ def reg_template_docx(tid: str, u=Depends(current_user)):
     buf = io.BytesIO()
     doc.save(buf)
     from urllib.parse import quote
+    name = re.sub(r"[^\w .,()-]+", "", title or "document").strip()[:80] or "document"
     return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(t['title'][:80])}.docx"})
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.docx"})
+
+
+@app.get("/api/regs/template/{tid}/docx")
+def reg_template_docx(tid: str, u=Depends(current_user)):
+    t = next((t for t in _templates() if t["id"] == tid), None)
+    if not t:
+        raise HTTPException(404)
+    return md_to_docx(t["title"], t["body"])
+
+
+class DocxIn(BaseModel):
+    title: str = Field(default="Записка", max_length=200)
+    markdown: str = Field(max_length=300000)
+
+
+@app.post("/api/docx")
+def make_docx(body: DocxIn, u=Depends(current_user)):
+    return md_to_docx(body.title, body.markdown)
+
+
+# ---------- сценарное моделирование: доски расследования ----------
+
+class BoardIn(BaseModel):
+    title: str = Field(default="", max_length=200)
+    question: str = Field(default="", max_length=2000)
+
+
+class BoardPut(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    data: dict | None = None
+
+
+def own_board(bid, u):
+    b = boards.load(bid, u["id"])
+    if not b:
+        raise HTTPException(404, "Доска не найдена")
+    return b
+
+
+@app.get("/api/boards")
+def boards_list(u=Depends(current_user)):
+    rows = db.q("SELECT id,title,question,data,updated_at FROM boards WHERE user_id=? ORDER BY updated_at DESC LIMIT 200", (u["id"],))
+    for r in rows:
+        try:
+            d = json.loads(r.pop("data") or "{}")
+        except Exception:
+            d = {}
+        cards = d.get("cards") or []
+        r["counts"] = {k: sum(1 for c in cards if c.get("kind") == k) for k in boards.KINDS}
+        r["links"] = len(d.get("links") or [])
+    return rows
+
+
+@app.post("/api/boards")
+def board_create(body: BoardIn, u=Depends(current_user)):
+    q = body.question.strip()
+    title = (body.title.strip() or ai.title_for(q) if q else body.title.strip()) or "Новое расследование"
+    data = boards.empty()
+    if q:
+        boards.op_add(data, [{"kind": "question", "title": q[:300], "text": ""}])
+    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                 (u["id"], title[:200], q or None, json.dumps(data, ensure_ascii=False), db.now(), db.now()))
+    return {"id": bid}
+
+
+@app.get("/api/boards/{bid}")
+def board_get(bid: int, u=Depends(current_user)):
+    b = own_board(bid, u)
+    return {"id": b["id"], "title": b["title"], "question": b["question"], "data": b["data"], "conv_id": b["conv_id"],
+            "kinds": boards.KINDS, "relations": boards.RELATIONS, "updated_at": b["updated_at"]}
+
+
+@app.put("/api/boards/{bid}")
+def board_put(bid: int, body: BoardPut, u=Depends(current_user)):
+    own_board(bid, u)
+    if body.title is not None and body.title.strip():
+        db.run("UPDATE boards SET title=?, updated_at=? WHERE id=?", (body.title.strip()[:200], db.now(), bid))
+    if body.data is not None:
+        boards.save(bid, boards.clean_board(body.data))
+    return {"ok": True}
+
+
+@app.delete("/api/boards/{bid}")
+def board_delete(bid: int, u=Depends(current_user)):
+    b = own_board(bid, u)
+    db.run("DELETE FROM boards WHERE id=?", (bid,))
+    if b["conv_id"]:
+        db.run("DELETE FROM messages WHERE conv_id=?", (b["conv_id"],))
+        db.run("DELETE FROM conversations WHERE id=? AND user_id=?", (b["conv_id"], u["id"]))
+    return {"ok": True}
+
+
+@app.post("/api/boards/{bid}/reset-chat")
+def board_reset_chat(bid: int, u=Depends(current_user)):
+    own_board(bid, u)
+    db.run("UPDATE boards SET conv_id=NULL WHERE id=?", (bid,))
+    return {"ok": True}
+
+
+@app.get("/api/boards/{bid}/canvas")
+def board_canvas(bid: int, u=Depends(current_user)):
+    b = own_board(bid, u)
+    from urllib.parse import quote
+    name = re.sub(r"[^\w .,()-]+", "", b["title"]).strip()[:80] or "board"
+    return Response(json.dumps(boards.canvas_export(b["data"]), ensure_ascii=False, indent=1), media_type="application/json",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.canvas"})
+
+
+@app.post("/api/boards/import")
+async def board_import(file: UploadFile = File(...), u=Depends(current_user)):
+    raw = await file.read(5_000_001)
+    if len(raw) > 5_000_000:
+        raise HTTPException(413, "Файл больше 5 МБ")
+    try:
+        data = boards.canvas_import(json.loads(raw.decode("utf-8")))
+    except Exception:
+        raise HTTPException(400, "Это не файл Obsidian Canvas (.canvas)")
+    title = Path(file.filename or "Доска").stem[:200] or "Доска"
+    q = next((c["title"] for c in data["cards"] if c["kind"] == "question"), None)
+    bid = db.run("INSERT INTO boards(user_id,title,question,data,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                 (u["id"], title, q, json.dumps(data, ensure_ascii=False), db.now(), db.now()))
+    return {"id": bid}
 
 
 class RegIn(BaseModel):
@@ -407,6 +534,7 @@ class ChatIn(BaseModel):
     attachments: list[int] = []
     open_tool_id: int | None = None
     mode: str = "main"
+    board_id: int | None = None
 
 
 def sse(obj):
@@ -415,12 +543,23 @@ def sse(obj):
 
 @app.post("/api/chat")
 def chat(body: ChatIn, u=Depends(current_user)):
+    board = None
+    if body.board_id:
+        board = db.one("SELECT id,title,conv_id FROM boards WHERE id=? AND user_id=?", (body.board_id, u["id"]))
+        if not board:
+            raise HTTPException(404, "Доска не найдена")
+        if not body.conv_id and board["conv_id"]:
+            body.conv_id = board["conv_id"]
     if body.conv_id:
         conv = own_conv(body.conv_id, u)
     else:
+        mode = body.mode if body.mode in ("legal", "scen") else "main"
+        title = ("Доска: " + board["title"])[:120] if board else ai.title_for(body.text)
         cid = db.run("INSERT INTO conversations(user_id,title,model,mode,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                     (u["id"], ai.title_for(body.text), body.model, "legal" if body.mode == "legal" else "main", db.now(), db.now()))
+                     (u["id"], title, body.model, mode, db.now(), db.now()))
         conv = own_conv(cid, u)
+        if board:
+            db.run("UPDATE boards SET conv_id=? WHERE id=?", (cid, board["id"]))
     atts = []
     for aid in body.attachments[:10]:
         a = db.one("SELECT * FROM uploads WHERE id=? AND user_id=?", (aid, u["id"]))
@@ -439,7 +578,7 @@ def chat(body: ChatIn, u=Depends(current_user)):
         text, err = "", None
         try:
             for ev in ai.chat_stream(u, conv, body.text, body.model, body.effort, body.tools or {}, atts, open_tool,
-                                     mode=conv.get("mode") or "main"):
+                                     mode=conv.get("mode") or "main", board_id=board["id"] if board else None):
                 if ev["t"] == "final":
                     meta = {k: ev[k] for k in ("sources", "files", "cost", "model", "tools", "images", "lfiles")}
                     db.run("INSERT INTO messages(conv_id,role,content,meta,created_at) VALUES(?,?,?,?,?)",

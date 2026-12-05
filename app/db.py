@@ -123,6 +123,11 @@ CREATE TABLE IF NOT EXISTS vf_pos (
 CREATE TABLE IF NOT EXISTS vf_fetch (k TEXT PRIMARY KEY, fetched REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS vf_track (mmsi INTEGER NOT NULL, ts REAL NOT NULL, lat REAL, lon REAL, sog REAL);
 CREATE INDEX IF NOT EXISTS vf_track_m ON vf_track(mmsi, ts);
+CREATE TABLE IF NOT EXISTS boards (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, question TEXT, data TEXT,
+  conv_id INTEGER, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS boards_u ON boards(user_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS regs (
   id INTEGER PRIMARY KEY, cat TEXT NOT NULL, title TEXT NOT NULL, issuer TEXT, ref TEXT, url TEXT,
   tags TEXT, summary TEXT, created_at REAL NOT NULL
