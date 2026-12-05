@@ -10,6 +10,8 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    labels:
+      - "lotsman.rev=2"   # смена метки пересоздаёт контейнер и запускает свежий выпуск сертификата
     depends_on: [app]
     ports:
       - "80:80"
