@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Симулятор ледовой проводки</title>
+<style>
+:root{--n:#1F3864;--l:#8EAADB;--b:#dde3ee;--m:#667189;--s:#eef2f9}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1b2433;background:#f4f6fa}
+.wrap{display:grid;grid-template-columns:360px 1fr;gap:14px;padding:14px;max-width:1400px;margin:auto}
+.card{background:#fff;border:1px solid var(--b);border-radius:12px;padding:14px;margin-bottom:12px}
+h2{font-size:15px;color:var(--n);margin:0 0 8px}
+label{display:grid;grid-template-columns:1fr 90px;gap:8px;align-items:center;margin:4px 0;font-size:13px}
+input{width:100%;padding:5px 7px;border:1px solid var(--b);border-radius:7px;font:inherit}
+table{border-collapse:collapse;font-size:12.5px;width:100%}td,th{padding:4px 5px;border-bottom:1px solid var(--b);text-align:left}th{background:var(--s);color:var(--n)}td input{padding:3px 5px}
+button{background:var(--n);color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;font:inherit;margin-top:8px}button.g{background:#fff;color:var(--n);border:1px solid var(--b)}
+.kpi{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-bottom:12px}.kpi div{background:var(--s);border-radius:10px;padding:9px}.kpi b{display:block;font-size:20px;color:var(--n)}.kpi small{color:var(--m)}
+.f{font-size:12.5px;color:var(--m);background:#fbfcfe;border-left:3px solid var(--l);padding:8px 10px;white-space:pre-wrap}
+@media(max-width:900px){.wrap{grid-template-columns:1fr}}
+</style></head><body><div class="wrap"><div>
+<div class="card"><h2>Трасса и лёд</h2>
+<label>Длина ледового участка, миль<input id="len" type="number" value="1200"></label>
+<label>Средняя толщина льда, м<input id="h0" type="number" value="1.2" step="0.1"></label>
+<label>Сезонный размах толщины, м<input id="ha" type="number" value="0.5" step="0.1"></label>
+<label>Случайные колебания, м<input id="hn" type="number" value="0.2" step="0.05"></label>
+<label>Горизонт моделирования, сут<input id="days" type="number" value="120"></label>
+<label>Зерно случайности<input id="seed" type="number" value="42"></label></div>
+<div class="card"><h2>Поток судов</h2>
+<label>Судов в сутки (среднее)<input id="rate" type="number" value="1.2" step="0.1"></label>
+<table id="cls"><tr><th>Класс</th><th>Доля %</th><th>Сам до, м</th><th>Сам, уз</th><th>В караване, уз</th></tr></table>
+<button class="g" id="addc">+ Класс</button></div>
+<div class="card"><h2>Ледоколы</h2>
+<label>Число ледоколов<input id="nib" type="number" value="2"></label>
+<label>Судов в караване, макс<input id="cap" type="number" value="2"></label>
+<label>Скорость ледокола в чистой воде, уз<input id="vib" type="number" value="14"></label>
+<label>Предельная толщина для ледокола, м<input id="hib" type="number" value="3"></label>
+<label>Скорость возврата порожнем, уз<input id="vr" type="number" value="12"></label>
+<button id="run">Смоделировать</button></div></div>
+<div><div class="card"><div class="kpi" id="kpi"></div><div id="q"></div><div id="hist"></div><table id="byc"></table></div>
+<div class="f">Модель (упрощённая, для сравнения вариантов):
+• Толщина льда по дням: h(t) = средняя + размах·sin(π·t/горизонт) + шум.
+• Судно идёт самостоятельно, если h ≤ «сам до»; скорость = «сам, уз» × (1 − 0,4·h / «сам до»).
+• Иначе ждёт ледокол в очереди у кромки. Свободный ледокол берёт до N судов (по очереди), скорость каравана = min(скорость ледокола × (1 − h / предел), скоростей судов в караване), затем возвращается порожнем.
+• Показатели: ожидание у кромки, полное время прохода, загрузка ледоколов, очередь во времени. Меняйте число ледоколов и размер каравана — видно, где узкое место.</div></div></div>
+<script>
+const $=id=>document.getElementById(id),fmt=(x,d=1)=>(isFinite(x)?x:0).toLocaleString('ru-RU',{maximumFractionDigits:d,minimumFractionDigits:d});
+let classes=[{n:'Высокий ледовый класс',sh:40,hi:1.8,vi:10,ve:12},{n:'Средний ледовый класс',sh:35,hi:0.9,vi:7,ve:11},{n:'Без ледового усиления',sh:25,hi:0.3,vi:5,ve:9}];
+function drawCls(){const t=$('cls');t.querySelectorAll('tr:not(:first-child)').forEach(r=>r.remove());
+  classes.forEach((c,i)=>{const tr=document.createElement('tr');tr.innerHTML=`<td><input data-k="n" value="${c.n.replace(/"/g,'&quot;')}"></td><td><input data-k="sh" type="number" value="${c.sh}"></td><td><input data-k="hi" type="number" step="0.1" value="${c.hi}"></td><td><input data-k="vi" type="number" value="${c.vi}"></td><td><input data-k="ve" type="number" value="${c.ve}"></td>`;
+    tr.querySelectorAll('input').forEach(inp=>inp.oninput=()=>{c[inp.dataset.k]=inp.dataset.k==='n'?inp.value:+inp.value});t.append(tr)})}
+$('addc').onclick=()=>{classes.push({n:'Класс '+(classes.length+1),sh:0,hi:0.5,vi:6,ve:10});drawCls()};
+function rng(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function run(){
+  const r=rng(+$('seed').value||1),D=Math.max(1,+$('days').value),L=+$('len').value,h0=+$('h0').value,ha=+$('ha').value,hn=+$('hn').value,rate=+$('rate').value;
+  const nib=Math.max(0,Math.round(+$('nib').value)),cap=Math.max(1,Math.round(+$('cap').value)),vib=+$('vib').value,hib=+$('hib').value,vr=+$('vr').value;
+  const H=[];for(let d=0;d<D;d++)H.push(Math.max(0,h0+ha*Math.sin(Math.PI*d/D)+(r()-.5)*2*hn));
+  const tot=classes.reduce((a,c)=>a+Math.max(0,c.sh),0)||1,pick=()=>{let u=r()*tot;for(const c of classes){u-=Math.max(0,c.sh);if(u<=0)return c}return classes[0]};
+  const ships=[],queue=[],ib=Array(nib).fill(0);let busy=0;const qlen=[];
+  // пуассоновский поток по часам
+  for(let t=0;t<D*24;t++){const d=Math.floor(t/24),h=H[d];
+    if(r()<rate/24){const c=pick();const s={c,arr:t,dep:null,done:null,mode:''};ships.push(s);
+      if(h<=c.hi){const v=c.vi*(1-0.4*h/Math.max(c.hi,0.01));s.dep=t;s.done=t+L/Math.max(v,0.5);s.mode='сам'}else queue.push(s)}
+    for(let k=0;k<nib;k++){if(ib[k]<=t&&queue.length){const conv=queue.splice(0,cap),vIb=vib*Math.max(0.05,1-h/hib),v=Math.max(0.5,Math.min(vIb,...conv.map(s=>s.c.ve)));
+      const tr=L/v;conv.forEach(s=>{s.dep=t;s.done=t+tr;s.mode='караван'});ib[k]=t+tr+L/Math.max(vr*Math.max(0.2,1-h/hib),0.5);busy+=Math.min(ib[k],D*24)-t}}
+    if(t%24===0)qlen.push(queue.length)}
+  const fin=ships.filter(s=>s.dep!=null),wait=fin.map(s=>(s.dep-s.arr)/24),trans=fin.map(s=>(s.done-s.arr)/24);
+  const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
+  $('kpi').innerHTML=[['Судов пришло',ships.length],['Ушли в проводку',fin.length],['Ждут в конце периода',queue.length],['Среднее ожидание, сут',fmt(avg(wait))],['Макс. ожидание, сут',fmt(wait.length?Math.max(...wait):0)],['Полный проход, сут',fmt(avg(trans))],['Загрузка ледоколов',nib?Math.round(busy/(nib*D*24)*100)+'%':'—']]
+    .map(([a,b])=>`<div><small>${a}</small><b>${b}</b></div>`).join('');
+  // график очереди + лёд
+  const W=860,Hh=220,P=40,qm=Math.max(1,...qlen),hm=Math.max(...H,0.1);
+  const X=d=>P+d/(D-1||1)*(W-2*P);
+  let s=`<svg viewBox="0 0 ${W} ${Hh}" width="100%" style="max-width:${W}px"><text x="${P}" y="14" font-size="12" fill="#667189">Очередь у кромки (судов, синий) и толщина льда (м, жёлтый) по дням</text>`;
+  s+=`<polyline fill="none" stroke="#d9a441" stroke-width="2" points="${H.map((h,d)=>X(d)+','+(Hh-P-h/hm*(Hh-2*P)*0.9)).join(' ')}"/>`;
+  s+=`<polyline fill="rgba(31,56,100,.12)" stroke="#1F3864" stroke-width="2" points="${X(0)},${Hh-P} ${qlen.map((q,d)=>X(d)+','+(Hh-P-q/qm*(Hh-2*P))).join(' ')} ${X(qlen.length-1)},${Hh-P}"/>`;
+  s+=`<line x1="${P}" y1="${Hh-P}" x2="${W-P}" y2="${Hh-P}" stroke="#8EAADB"/><text x="${P}" y="${Hh-P+16}" font-size="11" fill="#667189">0</text><text x="${W-P}" y="${Hh-P+16}" font-size="11" fill="#667189" text-anchor="end">${D} сут</text><text x="${P-4}" y="${P}" font-size="11" fill="#1F3864" text-anchor="end">${qm}</text><text x="${W-P+4}" y="${P+18}" font-size="11" fill="#a8761f">${fmt(hm)} м</text></svg>`;
+  $('q').innerHTML=s;
+  // гистограмма ожидания
+  const bins=12,mx=Math.max(1,...wait),cnt=Array(bins).fill(0);wait.forEach(w=>cnt[Math.min(bins-1,Math.floor(w/mx*bins))]++);const cm=Math.max(1,...cnt);
+  let g=`<svg viewBox="0 0 ${W} 160" width="100%" style="max-width:${W}px"><text x="${P}" y="14" font-size="12" fill="#667189">Распределение ожидания у кромки, сут</text>`;
+  cnt.forEach((c,i)=>{const bw=(W-2*P)/bins,x=P+i*bw,hh=c/cm*100;g+=`<rect x="${x+2}" y="${130-hh}" width="${bw-4}" height="${hh}" fill="#8EAADB"/><text x="${x+bw/2}" y="146" font-size="10" fill="#667189" text-anchor="middle">${fmt(i*mx/bins)}</text>`+(c?`<text x="${x+bw/2}" y="${126-hh}" font-size="10" fill="#1F3864" text-anchor="middle">${c}</text>`:'')});
+  $('hist').innerHTML=g+'</svg>';
+  $('byc').innerHTML='<tr><th>Класс</th><th>Судов</th><th>Самостоятельно</th><th>Среднее ожидание, сут</th><th>Проход, сут</th></tr>'+classes.map(c=>{const f=fin.filter(s=>s.c===c);
+    return `<tr><td>${c.n.replace(/</g,'&lt;')}</td><td>${ships.filter(s=>s.c===c).length}</td><td>${f.filter(s=>s.mode==='сам').length}</td><td>${fmt(avg(f.map(s=>(s.dep-s.arr)/24)))}</td><td>${fmt(avg(f.map(s=>(s.done-s.arr)/24)))}</td></tr>`}).join('');
+}
+$('run').onclick=run;drawCls();run();
+</script></body></html>

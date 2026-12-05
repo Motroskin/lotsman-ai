@@ -1,0 +1,62 @@
+#!/bin/sh
+# Лоцман — первичная настройка сервера (cloud-init)
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y docker.io docker-compose-v2 git ufw
+systemctl enable --now docker
+
+ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp; ufw allow 443/udp; ufw --force enable
+
+mkdir -p /opt/lotsman-data
+if [ ! -f /opt/lotsman-data/.env ]; then
+  cat > /opt/lotsman-data/.env <<EOF
+DOMAIN=lotsmanai.com
+SECRET_KEY=$(openssl rand -hex 32)
+SETUP_TOKEN=$(openssl rand -base64 9)
+EOF
+  chmod 600 /opt/lotsman-data/.env
+fi
+
+cat > /usr/local/bin/lotsman-deploy <<'EOF'
+#!/bin/bash
+# Забирает обновления из GitHub и перезапускает платформу, если код изменился
+REPO=https://github.com/Motroskin/lotsman-ai.git
+DIR=/opt/lotsman
+cd /opt
+if [ ! -d "$DIR/.git" ]; then
+  git clone -q "$REPO" "$DIR" 2>/dev/null || exit 0
+  CHANGED=1
+else
+  cd "$DIR"; OLD=$(git rev-parse HEAD)
+  git fetch -q origin && git reset -q --hard origin/main
+  [ "$OLD" != "$(git rev-parse HEAD)" ] && CHANGED=1
+fi
+cd "$DIR"
+cp /opt/lotsman-data/.env "$DIR/.env"
+if [ -n "$CHANGED" ] || [ -z "$(docker compose ps -q app 2>/dev/null)" ]; then
+  docker compose up -d --build --remove-orphans >> /var/log/lotsman-deploy.log 2>&1
+  docker image prune -f >/dev/null 2>&1
+fi
+EOF
+chmod +x /usr/local/bin/lotsman-deploy
+
+cat > /etc/systemd/system/lotsman-deploy.service <<'EOF'
+[Unit]
+Description=Lotsman auto-deploy
+After=network-online.target docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lotsman-deploy
+EOF
+cat > /etc/systemd/system/lotsman-deploy.timer <<'EOF'
+[Unit]
+Description=Lotsman auto-deploy every 2 minutes
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=120
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable --now lotsman-deploy.timer

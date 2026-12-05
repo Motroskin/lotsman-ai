@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Калькулятор рейса и судосуток</title>
+<style>
+:root{--n:#1F3864;--l:#8EAADB;--b:#dde3ee;--m:#667189;--s:#eef2f9}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1b2433;background:#f4f6fa}
+.wrap{display:grid;grid-template-columns:360px 1fr;gap:16px;padding:16px;max-width:1300px;margin:auto}
+.card{background:#fff;border:1px solid var(--b);border-radius:12px;padding:14px}
+h2{font-size:15px;color:var(--n);margin:0 0 10px}h3{font-size:13px;color:var(--m);text-transform:uppercase;letter-spacing:.05em;margin:14px 0 6px}
+label{display:grid;grid-template-columns:1fr 110px;gap:8px;align-items:center;margin:4px 0;font-size:13px}
+input,select{width:100%;padding:5px 7px;border:1px solid var(--b);border-radius:7px;font:inherit}
+.kpi{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-bottom:14px}
+.kpi div{background:var(--s);border-radius:10px;padding:10px}.kpi b{display:block;font-size:20px;color:var(--n)}.kpi small{color:var(--m)}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 8px;border-bottom:1px solid var(--b);text-align:left}td.r,th.r{text-align:right}
+.f{font-size:12.5px;color:var(--m);background:#fbfcfe;border-left:3px solid var(--l);padding:8px 10px;margin-top:10px;white-space:pre-wrap}
+button{background:var(--n);color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;font:inherit}
+@media(max-width:850px){.wrap{grid-template-columns:1fr}}
+</style></head><body>
+<div class="wrap">
+<div class="card" id="form">
+<h2>Исходные данные</h2>
+<h3>Плечи</h3>
+<label>Расстояние в грузу, миль<input id="dl" type="number" value="6500"></label>
+<label>Расстояние в балласте, миль<input id="db" type="number" value="6500"></label>
+<label>Скорость в грузу, уз<input id="vl" type="number" value="17" step="0.5"></label>
+<label>Скорость в балласте, уз<input id="vb" type="number" value="17" step="0.5"></label>
+<label>Морской запас (погода), %<input id="mg" type="number" value="5"></label>
+<h3>Стоянки</h3>
+<label>Погрузка, сут<input id="pl" type="number" value="1.5" step="0.1"></label>
+<label>Выгрузка, сут<input id="pd" type="number" value="1.5" step="0.1"></label>
+<label>Каналы, ожидания, сут<input id="pw" type="number" value="1" step="0.1"></label>
+<h3>Топливо</h3>
+<label>Расход в море, т/сут<input id="fc" type="number" value="110"></label>
+<label>Расход на стоянке, т/сут<input id="fp" type="number" value="25"></label>
+<label>Цена топлива, $/т<input id="fpx" type="number" value="600"></label>
+<label>Доля топлива из груза (BOG), %<input id="bog" type="number" value="0"></label>
+<h3>Деньги</h3>
+<label>Ставка тайм-чартера, $/сут<input id="hire" type="number" value="60000"></label>
+<label>Портовые сборы за рейс, $<input id="port" type="number" value="350000"></label>
+<label>Каналы за рейс, $<input id="canal" type="number" value="0"></label>
+<label>Груз за рейс<input id="cq" type="number" value="70000"></label>
+<label>Единица груза<select id="cu"><option>т</option><option>м³</option><option>MMBtu</option></select></label>
+<label>Фрахт (выручка) за рейс, $<input id="rev" type="number" value="4500000"></label>
+<label>Судо-дней в году (без докования)<input id="avail" type="number" value="350"></label>
+</div>
+<div>
+<div class="card"><h2>Результат</h2><div class="kpi" id="kpi"></div><div id="chart"></div>
+<table id="tbl"></table>
+<div class="f" id="formulas"></div>
+<p><button id="csv">Скачать расчёт (CSV)</button></p></div>
+</div></div>
+<script>
+const $=id=>document.getElementById(id), v=id=>+$(id).value||0;
+const fmt=(x,d=1)=>x.toLocaleString('ru-RU',{maximumFractionDigits:d,minimumFractionDigits:d});
+let rows=[];
+function calc(){
+  const m=1+v('mg')/100;
+  const sl=v('vl')>0? v('dl')/(v('vl')*24)*m:0, sb=v('vb')>0? v('db')/(v('vb')*24)*m:0;
+  const port=v('pl')+v('pd')+v('pw'), sea=sl+sb, rt=sea+port;
+  const fuelT=sea*v('fc')+port*v('fp'), fuelCost=fuelT*v('fpx')*(1-v('bog')/100);
+  const voyCost=fuelCost+v('port')+v('canal'), hireCost=rt*v('hire'), total=voyCost+hireCost;
+  const tce=rt>0?(v('rev')-voyCost)/rt:0, perYear=rt>0?v('avail')/rt:0, unit=v('cq')>0?total/v('cq'):0;
+  const u=$('cu').value;
+  $('kpi').innerHTML=[['Круговой рейс',fmt(rt)+' сут'],['Рейсов в год',fmt(perYear,2)],['TCE',fmt(tce,0)+' $/сут'],
+   ['Полная стоимость рейса',fmt(total/1e6,2)+' млн $'],['Себестоимость доставки',fmt(unit,2)+' $/'+u],['Топливо',fmt(fuelT,0)+' т']]
+   .map(([a,b])=>`<div><small>${a}</small><b>${b}</b></div>`).join('');
+  rows=[['Ходовое время в грузу, сут',sl],['Ходовое время в балласте, сут',sb],['Стоянки и ожидания, сут',port],['Круговой рейс, сут',rt],
+   ['Топливо, т',fuelT],['Стоимость топлива, $',fuelCost],['Порты и каналы, $',v('port')+v('canal')],['Рейсовые расходы, $',voyCost],
+   ['Аренда судна за рейс, $',hireCost],['Полная стоимость рейса, $',total],['TCE, $/сут',tce],['Рейсов в год',perYear],['Себестоимость, $/'+u,unit]];
+  $('tbl').innerHTML='<tr><th>Показатель</th><th class="r">Значение</th></tr>'+rows.map(r=>`<tr><td>${r[0]}</td><td class="r">${fmt(r[1],r[1]>1000?0:2)}</td></tr>`).join('');
+  // диаграмма времени рейса
+  const parts=[['В грузу',sl,'#1F3864'],['В балласте',sb,'#8EAADB'],['Погрузка',v('pl'),'#4f7cc4'],['Выгрузка',v('pd'),'#b9c9e6'],['Ожидания',v('pw'),'#d9a441']];
+  let x=0;const W=760,H=46,sc=rt>0?W/rt:0;
+  $('chart').innerHTML=`<svg viewBox="0 0 ${W} ${H+28}" width="100%" style="max-width:${W}px">`+parts.map(p=>{const w=p[1]*sc,s=`<rect x="${x}" y="0" width="${Math.max(0,w)}" height="${H}" fill="${p[2]}"/>`+(w>60?`<text x="${x+6}" y="${H/2+4}" fill="#fff" font-size="12">${p[0]} ${fmt(p[1])}</text>`:'');x+=w;return s}).join('')
+   +`<text x="0" y="${H+18}" font-size="12" fill="#667189">0 сут</text><text x="${W}" y="${H+18}" font-size="12" fill="#667189" text-anchor="end">${fmt(rt)} сут</text></svg>`;
+  $('formulas').textContent=`Как считается:
+Ходовое время = расстояние / (скорость × 24) × (1 + морской запас)
+Круговой рейс = ход в грузу + ход в балласте + погрузка + выгрузка + ожидания
+Топливо = дни в море × расход в море + дни на стоянке × расход на стоянке; доля BOG уменьшает покупное топливо
+TCE = (фрахт − рейсовые расходы) / круговой рейс   — сравнимая доходность судна в $/сут
+Рейсов в год = судо-дни в году / круговой рейс
+Себестоимость = (рейсовые расходы + ставка × круговой рейс) / груз за рейс`;
+}
+document.querySelectorAll('input,select').forEach(e=>e.addEventListener('input',calc));
+$('csv').onclick=()=>{const csv='﻿Показатель;Значение\n'+rows.map(r=>r[0]+';'+String(Math.round(r[1]*100)/100).replace('.',',')).join('\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='rejs.csv';a.click();};
+calc();
+</script></body></html>

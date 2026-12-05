@@ -1,0 +1,148 @@
+"""SQLite: схема и мелкие помощники."""
+import json
+import os
+import sqlite3
+import threading
+import time
+
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+DB_PATH = os.path.join(DATA_DIR, "lotsman.db")
+_local = threading.local()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  pw_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user',
+  disabled INTEGER NOT NULL DEFAULT 0,
+  monthly_limit_usd REAL,
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS conversations (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  last_response_id TEXT,
+  model TEXT,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  conv_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  meta TEXT,
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  ts REAL NOT NULL,
+  model TEXT,
+  kind TEXT,
+  input_tokens INTEGER, cached_tokens INTEGER, output_tokens INTEGER,
+  tool_calls TEXT,
+  cost_usd REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_user_ts ON usage(user_id, ts);
+CREATE TABLE IF NOT EXISTS uploads (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  openai_file_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  mime TEXT,
+  size INTEGER,
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS programs (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT,
+  html TEXT NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  tags TEXT,
+  created_at REAL NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, body, tags, content='posts', content_rowid='id', tokenize='unicode61');
+CREATE TRIGGER IF NOT EXISTS posts_ai AFTER INSERT ON posts BEGIN
+  INSERT INTO posts_fts(rowid, title, body, tags) VALUES (new.id, new.title, new.body, new.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS posts_ad AFTER DELETE ON posts BEGIN
+  INSERT INTO posts_fts(posts_fts, rowid, title, body, tags) VALUES('delete', old.id, old.title, old.body, old.tags);
+END;
+CREATE TABLE IF NOT EXISTS kb_files (
+  id INTEGER PRIMARY KEY,
+  filename TEXT NOT NULL,
+  openai_file_id TEXT,
+  local_path TEXT,
+  size INTEGER,
+  created_at REAL NOT NULL
+);
+"""
+
+
+def conn() -> sqlite3.Connection:
+    c = getattr(_local, "c", None)
+    if c is None:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        c = sqlite3.connect(DB_PATH, timeout=15, isolation_level=None)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA foreign_keys=ON")
+        _local.c = c
+    return c
+
+
+def init():
+    conn().executescript(SCHEMA)
+
+
+def q(sql, args=()):
+    return [dict(r) for r in conn().execute(sql, args).fetchall()]
+
+
+def one(sql, args=()):
+    r = conn().execute(sql, args).fetchone()
+    return dict(r) if r else None
+
+
+def run(sql, args=()):
+    cur = conn().execute(sql, args)
+    return cur.lastrowid
+
+
+def now():
+    return time.time()
+
+
+def get_setting(key, default=None):
+    r = one("SELECT value FROM settings WHERE key=?", (key,))
+    if r is None:
+        return default
+    try:
+        return json.loads(r["value"])
+    except Exception:
+        return r["value"]
+
+
+def set_setting(key, value):
+    run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, json.dumps(value)))
