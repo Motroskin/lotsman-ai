@@ -88,6 +88,22 @@ END;
 CREATE TRIGGER IF NOT EXISTS posts_ad AFTER DELETE ON posts BEGIN
   INSERT INTO posts_fts(posts_fts, rowid, title, body, tags) VALUES('delete', old.id, old.title, old.body, old.tags);
 END;
+CREATE TABLE IF NOT EXISTS news (
+  id INTEGER PRIMARY KEY,
+  guid TEXT UNIQUE NOT NULL,
+  source TEXT NOT NULL,
+  title TEXT NOT NULL,
+  link TEXT NOT NULL,
+  summary TEXT,
+  published REAL NOT NULL,
+  fetched REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS news_pub ON news(published DESC);
+CREATE TABLE IF NOT EXISTS ais (
+  mmsi INTEGER PRIMARY KEY,
+  name TEXT, shiptype INTEGER, dest TEXT,
+  lat REAL, lon REAL, sog REAL, cog REAL, ts REAL
+);
 CREATE TABLE IF NOT EXISTS kb_files (
   id INTEGER PRIMARY KEY,
   filename TEXT NOT NULL,

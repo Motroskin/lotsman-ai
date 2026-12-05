@@ -18,7 +18,7 @@ DEFAULT_MODELS = {
 DEFAULT_TOOL_PRICES = {"web_search_call": 0.010, "file_search_call": 0.0025, "code_interpreter_call": 0.030}
 EFFORTS = ["low", "medium", "high"]
 MAX_OUTPUT_TOKENS = 32000
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 5
 
 SYSTEM_PROMPT = """Ты — «Лоцман», ИИ-помощник специалиста по морской логистике (танкерный и газовозный флот, СПГ, сухогрузы, ледовое плавание, порты и перевалки, фрахт, планирование отгрузок).
 
@@ -31,13 +31,16 @@ SYSTEM_PROMPT = """Ты — «Лоцман», ИИ-помощник специа
 - Если пользователь прислал чертёж, схему или PDF — разбери его по существу (размерения, узлы, ограничения).
 - Если чего-то не хватает для точного ответа — задай 1–2 уточняющих вопроса, но сначала дай лучший ответ из того, что есть.
 - Не запрашивай и не храни конфиденциальные данные компаний. Если пользователь вставил коммерческую тайну, напомни, что платформа предназначена для открытых данных и обезличенных подходов.
-- Если пользователь просит «програмку», калькулятор или симулятор — предложи раздел «Мастерская», где ИИ собирает программу и сохраняет её в кабинете.
+- Ты умеешь создавать инструменты — интерактивные мини-программы (калькуляторы, симуляторы, планировщики, графики, шаблоны Excel), которые сохраняются в списке «Мои инструменты» пользователя и открываются рядом с чатом.
+  • Если пользователь просит инструмент, калькулятор, программу, симулятор, тренажёр, дашборд — вызови функцию create_tool. В spec опиши подробно: назначение, входные поля с единицами и значениями по умолчанию, формулы, выходные показатели, графики, экспорт. Если важных деталей нет — сначала задай 1–2 вопроса.
+  • Если в сообщении есть пометка [Открыт инструмент #N …] и пользователь просит что-то в нём поменять — вызови update_tool с этим N.
+  • После создания коротко скажи, что умеет инструмент и как им пользоваться. Код в чат не выводи.
 """
 
 PROGRAM_PROMPT = """Ты собираешь программу для платформы «Лоцман» (инструменты морского логиста).
 Выдай РОВНО ОДИН самодостаточный HTML-файл в блоке ```html ... ```, без пояснений до и после.
 Требования:
-- Интерфейс на русском, аккуратный деловой стиль: светлый фон, акцент #1F3864, системный шрифт, адаптивная вёрстка.
+- Интерфейс на русском, деловой стиль платформы «Лоцман»: светлый фон #EEF2F4, белые панели, текст #0F2235, акцент #1F3864, янтарный #E8A33D для главного результата; шрифт Barlow (подключи https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.0.13/400.css и 600.css), заголовки — Barlow Condensed (https://cdn.jsdelivr.net/npm/@fontsource/barlow-condensed@5.0.13/600.css); адаптивная вёрстка.
 - Вся логика в одном файле. Графики — SVG (не canvas). Внешние библиотеки — только с https://cdn.jsdelivr.net или https://cdnjs.cloudflare.com (например SheetJS для чтения/записи Excel).
 - Программа работает в изолированной песочнице: НЕТ доступа к сети (fetch запрещён), к cookies и localStorage. Состояние держи в памяти. Данные пользователь вводит в поля или загружает файлом (<input type="file">); результаты можно скачать (CSV/XLSX/PNG через download).
 - Все формулы показывай пользователю (блок «Как считается»), единицы измерения подписаны, значения по умолчанию — правдоподобные и обезличенные.
@@ -154,6 +157,34 @@ def friendly_error(e: Exception) -> str:
 
 FUNCTION_TOOLS = [{
     "type": "function",
+    "name": "create_tool",
+    "description": "Создать новый интерактивный инструмент (самодостаточная веб-программа) и сохранить его в «Мои инструменты» пользователя.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "Короткое название инструмента на русском"},
+            "spec": {"type": "string", "description": "Подробная спецификация: назначение, входы, формулы, выходы, графики, экспорт"},
+        },
+        "required": ["title", "spec"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}, {
+    "type": "function",
+    "name": "update_tool",
+    "description": "Доработать существующий инструмент пользователя по его просьбе.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "tool_id": {"type": "integer", "description": "Номер инструмента"},
+            "change": {"type": "string", "description": "Что именно изменить или добавить"},
+        },
+        "required": ["tool_id", "change"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}, {
+    "type": "function",
     "name": "search_community",
     "description": "Поиск по библиотеке опыта сообщества Лоцмана: заметки, кейсы и подходы, опубликованные логистами.",
     "parameters": {
@@ -179,6 +210,39 @@ def search_community(query: str, limit=6):
     return rows
 
 
+def build_tool(user, args, create: bool):
+    """Генератор: собирает/дорабатывает инструмент. Отдаёт события статуса, в конце — {"t":"tool",...}."""
+    if create:
+        prompt = f"Название: {args.get('title','')}\n\n{args.get('spec','')}"
+        base, pid = None, None
+    else:
+        pid = int(args.get("tool_id") or 0)
+        p = db.one("SELECT * FROM programs WHERE id=? AND user_id=?", (pid, user["id"]))
+        if not p:
+            yield {"t": "tool_result", "output": json.dumps({"error": "Инструмент не найден или не принадлежит пользователю"},
+                                                           ensure_ascii=False)}
+            return
+        prompt, base = args.get("change", ""), p["html"]
+    last = 0
+    for ev in program_stream(user, prompt, base, "sol", charge_check=False):
+        if ev["t"] == "progress" and ev["chars"] - last > 1500:
+            last = ev["chars"]
+            yield {"t": "status", "v": f"{'Собираю' if create else 'Дорабатываю'} инструмент… {ev['chars']} символов кода"}
+        elif ev["t"] == "error":
+            yield {"t": "tool_result", "output": json.dumps({"error": ev["v"]}, ensure_ascii=False)}
+            return
+        elif ev["t"] == "final":
+            if create:
+                title = (args.get("title") or ev["title"])[:120]
+                pid = db.run("INSERT INTO programs(user_id,title,description,html,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                             (user["id"], title, args.get("spec", "")[:1000], ev["html"], time.time(), time.time()))
+            else:
+                db.run("UPDATE programs SET html=?, updated_at=? WHERE id=?", (ev["html"], time.time(), pid))
+                title = db.one("SELECT title FROM programs WHERE id=?", (pid,))["title"]
+            yield {"t": "tool", "id": pid, "title": title, "created": create}
+            yield {"t": "tool_result", "output": json.dumps({"ok": True, "tool_id": pid, "title": title}, ensure_ascii=False)}
+
+
 def _run_function(name, args):
     if name == "search_community":
         res = search_community(args.get("query", ""))
@@ -201,7 +265,7 @@ def _dump(x):
     return x.model_dump() if hasattr(x, "model_dump") else x
 
 
-def chat_stream(user, conv, text, model_key, effort, tools, attachments):
+def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_tool=None):
     """Генератор событий (dict). Ведёт цикл вызова функций и учёт стоимости."""
     if model_key not in models():
         model_key = "sol"
@@ -211,6 +275,8 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments):
     cl = client()
     model_id = models()[model_key]["id"]
 
+    if open_tool:
+        text = f"{text}\n\n[Открыт инструмент #{open_tool['id']} «{open_tool['title']}»]"
     content = [{"type": "input_text", "text": text}]
     ci_files = []
     for a in attachments:
@@ -240,7 +306,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments):
 
     prev = conv.get("last_response_id")
     full_text = ""
-    sources, files = [], []
+    sources, files, made_tools = [], [], []
     total_cost = 0.0
 
     for _round in range(MAX_TOOL_ROUNDS):
@@ -290,31 +356,43 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments):
             yield {"t": "status", "v": "Ответ обрезан по лимиту длины."}
         if not calls:
             break
-        yield {"t": "status", "v": "Смотрю библиотеку сообщества…"}
         input_items = []
         for c in calls:
             try:
                 args = json.loads(c.get("arguments") or "{}")
             except Exception:
                 args = {}
-            input_items.append({"type": "function_call_output", "call_id": c["call_id"],
-                                "output": _run_function(c.get("name"), args)})
+            name = c.get("name")
+            if name in ("create_tool", "update_tool"):
+                output = json.dumps({"error": "не выполнено"})
+                for ev in build_tool(user, args, name == "create_tool"):
+                    if ev["t"] == "tool_result":
+                        output = ev["output"]
+                    else:
+                        if ev["t"] == "tool":
+                            made_tools.append({"id": ev["id"], "title": ev["title"], "created": ev["created"]})
+                        yield ev
+            else:
+                yield {"t": "status", "v": "Смотрю библиотеку сообщества…"}
+                output = _run_function(name, args)
+            input_items.append({"type": "function_call_output", "call_id": c["call_id"], "output": output})
 
     # уникальные источники/файлы
     seen = set()
     sources = [s for s in sources if not (s["url"] in seen or seen.add(s["url"]))]
     seenf = set()
     files = [f for f in files if not (f["file_id"] in seenf or seenf.add(f["file_id"]))]
-    yield {"t": "final", "text": full_text, "response_id": prev, "sources": sources, "files": files,
+    yield {"t": "final", "text": full_text, "response_id": prev, "sources": sources, "files": files, "tools": made_tools,
            "cost": round(total_cost, 5), "model": model_key}
 
 
 # ---------- Мастерская программ ----------
 
-def program_stream(user, prompt, base_html=None, model_key="sol"):
+def program_stream(user, prompt, base_html=None, model_key="sol", charge_check=True):
     if model_key not in models():
         model_key = "sol"
-    check_budget(user)
+    if charge_check:
+        check_budget(user)
     cl = client()
     task = prompt.strip()
     if base_html:
@@ -332,7 +410,7 @@ def program_stream(user, prompt, base_html=None, model_key="sol"):
         elif ev.type in ("response.completed", "response.incomplete", "response.failed"):
             final = _dump(ev.response)
     if final:
-        record_usage(user["id"], model_key, "program", final.get("usage"), final.get("output"))
+        record_usage(user["id"], model_key, "tool", final.get("usage"), final.get("output"))
     m = re.search(r"```html\s*(.*?)```", text, re.S | re.I)
     html = (m.group(1) if m else text).strip()
     if "<" not in html:

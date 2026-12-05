@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response, HTTPException, UploadFile, File, Depends
@@ -11,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, db, security
+from . import ai, background, db, security
 
 BASE = Path(__file__).parent
 STATIC = BASE / "static"
@@ -25,8 +26,15 @@ ALLOWED_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".xlsx", ".xls"
 app = FastAPI(title="Лоцман", docs_url=None, redoc_url=None, openapi_url=None)
 db.init()
 
-MAIN_CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; "
+
+@app.on_event("startup")
+def _start_background():
+    background.start()
+
+MAIN_CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "img-src 'self' data: blob: https://*.basemaps.cartocdn.com; font-src 'self' data: https://cdn.jsdelivr.net; "
+            "connect-src 'self'; frame-src 'self'; "
             "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
 SANDBOX_CSP = ("sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; form-action 'none'; "
                "script-src 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
@@ -68,7 +76,7 @@ def admin_user(u=Depends(current_user)):
 
 
 def public_user(u):
-    return {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"]}
+    return {"id": u["id"], "login": u["email"], "name": u["name"], "role": u["role"]}
 
 
 def set_cookie(resp: Response, token: str):
@@ -80,27 +88,25 @@ def client_ip(request: Request):
     return request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0]
 
 
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Персональные данные не собираем: только логин (псевдоним) и пароль.
+LOGIN_RE = re.compile(r"^[a-z0-9_.\-]{3,32}$")
 
 
 class Creds(BaseModel):
-    email: str = Field(max_length=200)
+    login: str = Field(max_length=64)
     password: str = Field(max_length=200)
-    name: str = Field(default="", max_length=100)
     token: str = Field(default="", max_length=200)
 
 
 def _validate_new(c: Creds):
-    email = c.email.strip().lower()
-    if not EMAIL_RE.match(email):
-        raise HTTPException(400, "Неверный e-mail")
+    login = c.login.strip().lower()
+    if not LOGIN_RE.match(login):
+        raise HTTPException(400, "Логин: 3–32 символа — латинские буквы, цифры, точка, дефис, подчёркивание")
     if len(c.password) < 10:
         raise HTTPException(400, "Пароль — не короче 10 символов")
-    if not c.name.strip():
-        raise HTTPException(400, "Укажите имя")
-    if db.one("SELECT id FROM users WHERE email=?", (email,)):
-        raise HTTPException(400, "Такой e-mail уже зарегистрирован")
-    return email
+    if db.one("SELECT id FROM users WHERE email=?", (login,)):
+        raise HTTPException(400, "Такой логин уже занят")
+    return login
 
 
 def admin_exists():
@@ -122,9 +128,9 @@ def setup(c: Creds, request: Request, response: Response):
         raise HTTPException(429, "Слишком много попыток")
     if not SETUP_TOKEN or not secrets.compare_digest(c.token.strip(), SETUP_TOKEN):
         raise HTTPException(403, "Неверный код установки")
-    email = _validate_new(c)
+    login = _validate_new(c)
     uid = db.run("INSERT INTO users(email,name,pw_hash,role,created_at) VALUES(?,?,?,?,?)",
-                 (email, c.name.strip(), security.hash_password(c.password), "admin", db.now()))
+                 (login, login, security.hash_password(c.password), "admin", db.now()))
     set_cookie(response, security.create_session(uid))
     return {"ok": True}
 
@@ -137,9 +143,9 @@ def register(c: Creds, request: Request, response: Response):
         raise HTTPException(403, "Регистрация закрыта")
     if not security.register_limiter.allow(client_ip(request)):
         raise HTTPException(429, "Слишком много регистраций с вашего адреса, попробуйте позже")
-    email = _validate_new(c)
+    login = _validate_new(c)
     uid = db.run("INSERT INTO users(email,name,pw_hash,created_at) VALUES(?,?,?,?)",
-                 (email, c.name.strip(), security.hash_password(c.password), db.now()))
+                 (login, login, security.hash_password(c.password), db.now()))
     set_cookie(response, security.create_session(uid))
     return {"ok": True}
 
@@ -148,9 +154,9 @@ def register(c: Creds, request: Request, response: Response):
 def login(c: Creds, request: Request, response: Response):
     if not security.login_limiter.allow(client_ip(request)):
         raise HTTPException(429, "Слишком много попыток входа, подождите 10 минут")
-    u = db.one("SELECT * FROM users WHERE email=?", (c.email.strip().lower(),))
+    u = db.one("SELECT * FROM users WHERE email=?", (c.login.strip().lower(),))
     if not u or u["disabled"] or not security.verify_password(u["pw_hash"], c.password):
-        raise HTTPException(401, "Неверный e-mail или пароль")
+        raise HTTPException(401, "Неверный логин или пароль")
     set_cookie(response, security.create_session(u["id"]))
     return {"ok": True}
 
@@ -256,6 +262,7 @@ class ChatIn(BaseModel):
     effort: str = "medium"
     tools: dict = {}
     attachments: list[int] = []
+    open_tool_id: int | None = None
 
 
 def sse(obj):
@@ -279,13 +286,17 @@ def chat(body: ChatIn, u=Depends(current_user)):
            (conv["id"], "user", body.text, json.dumps({"files": [a["filename"] for a in atts]}, ensure_ascii=False),
             db.now()))
 
+    open_tool = None
+    if body.open_tool_id:
+        open_tool = db.one("SELECT id,title FROM programs WHERE id=? AND user_id=?", (body.open_tool_id, u["id"]))
+
     def gen():
         yield sse({"t": "conv", "id": conv["id"], "title": conv["title"]})
         text, err = "", None
         try:
-            for ev in ai.chat_stream(u, conv, body.text, body.model, body.effort, body.tools or {}, atts):
+            for ev in ai.chat_stream(u, conv, body.text, body.model, body.effort, body.tools or {}, atts, open_tool):
                 if ev["t"] == "final":
-                    meta = {k: ev[k] for k in ("sources", "files", "cost", "model")}
+                    meta = {k: ev[k] for k in ("sources", "files", "cost", "model", "tools")}
                     db.run("INSERT INTO messages(conv_id,role,content,meta,created_at) VALUES(?,?,?,?,?)",
                            (conv["id"], "assistant", ev["text"], json.dumps(meta, ensure_ascii=False), db.now()))
                     db.run("UPDATE conversations SET last_response_id=?, model=?, updated_at=? WHERE id=?",
@@ -528,6 +539,8 @@ class SettingsIn(BaseModel):
     global_monthly_limit_usd: float | None = Field(default=None, ge=0, le=100000)
     registration_open: bool | None = None
     models: dict | None = None
+    aisstream_key: str | None = Field(default=None, max_length=200)
+    news_feeds: list | None = None
 
 
 @app.get("/api/admin/settings")
@@ -540,13 +553,22 @@ def admin_settings(u=Depends(admin_user)):
             "registration_open": db.get_setting("registration_open", True),
             "models": ai.models(), "tool_prices": ai.tool_prices(),
             "vector_store_id": db.get_setting("vector_store_id"),
-            "spent_month": round(ai.spent(), 4)}
+            "spent_month": round(ai.spent(), 4),
+            "aisstream_key_set": bool(db.get_setting("aisstream_key_enc")),
+            "ais_status": db.get_setting("ais_status"),
+            "news_feeds": background.feeds()}
 
 
 @app.put("/api/admin/settings")
 def admin_settings_put(s: SettingsIn, u=Depends(admin_user)):
     if s.openai_key is not None and s.openai_key.strip():
         db.set_setting("openai_key_enc", security.encrypt(s.openai_key.strip()))
+    if s.aisstream_key is not None and s.aisstream_key.strip():
+        db.set_setting("aisstream_key_enc", security.encrypt(s.aisstream_key.strip()))
+    if s.news_feeds is not None:
+        clean = [[str(n)[:80], str(u)[:400]] for n, u in s.news_feeds
+                 if isinstance(u, str) and u.startswith(("http://", "https://"))]
+        db.set_setting("news_feeds", clean)
     for k in ("user_monthly_limit_usd", "global_monthly_limit_usd", "registration_open"):
         v = getattr(s, k)
         if v is not None:
@@ -576,7 +598,7 @@ def admin_test(u=Depends(admin_user)):
 
 @app.get("/api/admin/users")
 def admin_users(u=Depends(admin_user)):
-    rows = db.q("SELECT id,email,name,role,disabled,monthly_limit_usd,created_at FROM users ORDER BY id")
+    rows = db.q("SELECT id,email AS login,role,disabled,monthly_limit_usd,created_at FROM users ORDER BY id")
     ms = ai.month_start()
     for r in rows:
         r["spent_month"] = round(db.one("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE user_id=? AND ts>=?",
@@ -585,6 +607,7 @@ def admin_users(u=Depends(admin_user)):
 
 
 class UserUpd(BaseModel):
+    new_password: str | None = Field(default=None, max_length=200)
     role: str | None = None
     disabled: bool | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=-1, le=10000)
@@ -597,6 +620,11 @@ def admin_user_put(uid: int, b: UserUpd, u=Depends(admin_user)):
         raise HTTPException(404)
     if uid == u["id"] and (b.disabled or (b.role and b.role != "admin")):
         raise HTTPException(400, "Нельзя отключить или понизить себя")
+    if b.new_password is not None:
+        if len(b.new_password) < 10:
+            raise HTTPException(400, "Пароль — не короче 10 символов")
+        db.run("UPDATE users SET pw_hash=? WHERE id=?", (security.hash_password(b.new_password), uid))
+        db.run("DELETE FROM sessions WHERE user_id=?", (uid,))
     if b.role in ("user", "admin"):
         db.run("UPDATE users SET role=? WHERE id=?", (b.role, uid))
     if b.disabled is not None:
@@ -658,6 +686,103 @@ def admin_kb_delete(kid: int, u=Depends(admin_user)):
 def admin_usage(u=Depends(admin_user)):
     return db.q("SELECT date(ts,'unixepoch') day, model, kind, COUNT(*) n, ROUND(SUM(cost_usd),4) cost "
                 "FROM usage WHERE ts>=? GROUP BY day, model, kind ORDER BY day DESC", (ai.month_start(),))
+
+
+# ---------- карта: морские маршруты и AIS ----------
+
+AVOIDABLE = {"suez", "panama", "babalmandab", "malacca", "ormuz", "gibraltar", "bosporus", "dardanelles",
+             "south_africa", "sunda", "chili", "bering"}
+
+
+class RouteIn(BaseModel):
+    origin: list[float] = Field(min_length=2, max_length=2)
+    dest: list[float] = Field(min_length=2, max_length=2)
+    avoid: list[str] = []
+    speed: float = Field(default=15, gt=0, le=40)
+
+
+@app.post("/api/route")
+def sea_route(r: RouteIn, u=Depends(current_user)):
+    import searoute as sr
+    for lon, lat in (r.origin, r.dest):
+        if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+            raise HTTPException(400, "Неверные координаты")
+    restrictions = ["northwest"] + [a for a in r.avoid if a in AVOIDABLE]
+    try:
+        route = sr.searoute(r.origin, r.dest, units="naut", restrictions=restrictions)
+    except Exception:
+        raise HTTPException(422, "Не удалось построить маршрут между этими точками")
+    nm = float(route["properties"]["length"])
+    return {"coords": route["geometry"]["coordinates"], "nm": round(nm, 1),
+            "days": round(nm / (r.speed * 24), 2), "speed": r.speed}
+
+
+@app.get("/api/ais")
+def ais(u=Depends(current_user)):
+    rows = db.q("SELECT mmsi,name,shiptype,dest,lat,lon,sog,cog,ts FROM ais WHERE ts>? ORDER BY ts DESC LIMIT 6000",
+                (time.time() - 3 * 3600,))
+    return {"enabled": bool(db.get_setting("aisstream_key_enc")), "status": db.get_setting("ais_status"),
+            "vessels": rows}
+
+
+# ---------- новости ----------
+
+TOPICS = {
+    "lng": r"lng|спг|liquefied natural gas|regas|fsru|газовоз",
+    "tankers": r"tanker|танкер|crude|vlcc|aframax|suezmax|product tanker",
+    "containers": r"container|контейнер|teu|liner",
+    "dry": r"bulk|capesize|panamax|supramax|сухогруз|зерн|уголь|coal|iron ore",
+    "ports": r"port |ports|порт|terminal|терминал|berth",
+    "arctic": r"arctic|арктик|northern sea route|смп|севморпут|icebreaker|ледокол|ice-class",
+    "regulation": r"imo|sanction|санкци|regulation|eu ets|emission|cii|eexi|price cap",
+}
+
+
+@app.get("/api/news")
+def news(q: str = "", topic: str = "", source: str = "", u=Depends(current_user)):
+    rows = db.q("SELECT id,source,title,link,summary,published FROM news ORDER BY published DESC LIMIT 600")
+    if source:
+        rows = [r for r in rows if r["source"] == source]
+    if topic in TOPICS:
+        rx = re.compile(TOPICS[topic], re.I)
+        rows = [r for r in rows if rx.search(r["title"] + " " + (r["summary"] or ""))]
+    if q.strip():
+        words = [w.lower() for w in q.split() if w]
+        rows = [r for r in rows if all(w in (r["title"] + " " + (r["summary"] or "")).lower() for w in words)]
+    sources = sorted({r["source"] for r in db.q("SELECT DISTINCT source FROM news")})
+    return {"items": rows[:150], "sources": sources, "last_fetch": db.get_setting("news_last_fetch")}
+
+
+@app.post("/api/news/digest")
+def news_digest(u=Depends(current_user)):
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    cached = db.get_setting("news_digest")
+    if isinstance(cached, dict) and cached.get("day") == day:
+        return cached
+    items = db.q("SELECT source,title FROM news WHERE published>? ORDER BY published DESC LIMIT 120",
+                 (time.time() - 36 * 3600,))
+    if not items:
+        raise HTTPException(404, "Свежих новостей пока нет — сбор идёт каждые 30 минут")
+    try:
+        ai.check_budget(u)
+        lines = "\n".join(f"- [{i['source']}] {i['title']}" for i in items)
+        r = ai.client().responses.create(
+            model=ai.models()["sol"]["id"], store=False, reasoning={"effort": "low"}, max_output_tokens=2500,
+            input=[{"role": "developer", "content": "Ты — редактор отраслевой сводки для морских логистов. По заголовкам "
+                    "составь на русском короткую сводку дня: 5–7 тем, по 1–2 предложения, своими словами, без выдумок "
+                    "сверх заголовков. Сначала главное для фрахта, СПГ и танкеров, портов и регулирования."},
+                   {"role": "user", "content": lines}])
+        ai.record_usage(u["id"], "sol", "digest", r.usage.model_dump() if r.usage else {}, [])
+    except Exception as e:
+        raise HTTPException(502, ai.friendly_error(e))
+    out = {"day": day, "text": r.output_text, "count": len(items)}
+    db.set_setting("news_digest", out)
+    return out
+
+
+@app.post("/api/admin/news/refresh")
+def news_refresh(u=Depends(admin_user)):
+    return {"added": background.fetch_news_once()}
 
 
 # ---------- статика ----------
