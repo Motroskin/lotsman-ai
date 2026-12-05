@@ -290,8 +290,11 @@ async function mapOverlays(map) {
   const paint = () => { const z = map.getZoom(); group.clearLayers(); all.forEach(([l, m]) => { if (l.z <= z && (l.k !== "o" || z <= 5)) group.addLayer(m); }); };
   map.on("zoomend", paint); paint();
 }
+/* Серверы тайлов OpenStreetMap и OpenRailwayMap держат волонтёры и требуют заголовок Referer (политика использования тайлов).
+   Сайт в целом отдаёт Referrer-Policy: same-origin, поэтому тайлам отдельно разрешаем передать только адрес сайта, без пути. */
+const TILE_REFERRER = "strict-origin-when-cross-origin";
 function osmDetail() {
-  return L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 14, className: "osm-dark",
+  return L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 14, className: "osm-dark", referrerPolicy: TILE_REFERRER,
     attribution: '© <a href="https://www.openstreetmap.org/copyright">участники OpenStreetMap</a>' });
 }
 /* Декоративная карта с курсовыми линиями (лендинг, главная) */
@@ -741,7 +744,7 @@ function vIcon(v, sel, mine) {
 /* Ж/д слой: пути OpenRailwayMap и узлы перевалки ж/д–море (у каждого узла — открытый источник) */
 const ORM_STYLES = [["standard", "Инфраструктура"], ["electrification", "Электрификация"], ["gauge", "Колея"], ["maxspeed", "Скорости"]];
 function ormLayer(style = "standard") {
-  return L.tileLayer("https://tiles.openrailwaymap.org/{style}/{z}/{x}/{y}.png", { style, maxZoom: 19, opacity: .95, className: "orm",
+  return L.tileLayer("https://tiles.openrailwaymap.org/{style}/{z}/{x}/{y}.png", { style, maxZoom: 19, opacity: .95, className: "orm", referrerPolicy: TILE_REFERRER,
     attribution: 'Ж/д: <a href="https://www.openrailwaymap.org/" target="_blank" rel="noopener noreferrer">OpenRailwayMap</a>, CC-BY-SA 2.0; данные © участники OpenStreetMap' });
 }
 let RSN = null;
@@ -826,7 +829,7 @@ async function viewMap() {
   const tmarks = new Map(terminals.map(t => [t.name, termMarker(t)]));
   const iceDay = d => { const x = new Date(Date.now() - d * 86400000); return x.toISOString().slice(0, 10); };
   const ice = L.tileLayer("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GHRSST_L4_MUR_Sea_Ice_Concentration/default/{time}/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png",
-    { time: iceDay(1), maxNativeZoom: 7, maxZoom: 13, opacity: .8, attribution: "Лёд: NASA GIBS, GHRSST MUR" });
+    { time: iceDay(1), referrerPolicy: TILE_REFERRER, maxNativeZoom: 7, maxZoom: 13, opacity: .8, attribution: "Лёд: NASA GIBS, GHRSST MUR" });
   const layers = {
     export: L.layerGroup(terminals.filter(t => t.kind === "export").map(t => tmarks.get(t.name))),
     import: L.layerGroup(terminals.filter(t => t.kind === "import").map(t => tmarks.get(t.name))),
