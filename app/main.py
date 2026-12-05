@@ -187,7 +187,7 @@ def me(u=Depends(current_user)):
     return {"user": public_user(u), "budget": ai.budget_status(u),
             "models": {k: v["label"] for k, v in ai.models().items()},
             "kb_ready": bool(db.get_setting("vector_store_id")),
-            "ai_ready": bool(db.get_setting("openai_key_enc"))}
+            "ai_ready": bool(db.get_setting("openai_key_enc")), "fleet_quota": fleet_quota(u)}
 
 
 # ---------- диалоги ----------
@@ -569,6 +569,11 @@ class SettingsIn(BaseModel):
     models: dict | None = None
     aisstream_key: str | None = Field(default=None, max_length=200)
     news_feeds: list | None = None
+    bw_client_id: str | None = Field(default=None, max_length=200)
+    bw_secret: str | None = Field(default=None, max_length=300)
+    vf_key: str | None = Field(default=None, max_length=200)
+    vf_month_limit: int | None = Field(default=None, ge=0, le=10_000_000)
+    fleet_default_quota: int | None = Field(default=None, ge=0, le=1000)
 
 
 @app.get("/api/admin/settings")
@@ -584,7 +589,25 @@ def admin_settings(u=Depends(admin_user)):
             "spent_month": round(ai.spent(), 4),
             "aisstream_key_set": bool(db.get_setting("aisstream_key_enc")),
             "ais_status": db.get_setting("ais_status"),
+            "bw_client_id": db.get_setting("bw_client_id"), "bw_secret_set": bool(db.get_setting("bw_secret_enc")),
+            "vf_key_set": bool(db.get_setting("vf_key_enc")), "vf_month_limit": db.get_setting("vf_month_limit", 3000),
+            "vf_used": background.vf_used(), "vf_status": db.get_setting("vf_status"), "vf_balance": vf_balance(),
+            "fleet_default_quota": db.get_setting("fleet_default_quota", 0),
+            "fleet_total": db.one("SELECT COUNT(*) c FROM fleet")["c"],
             "news_feeds": background.feeds()}
+
+
+def vf_balance():
+    key = background.vf_key()
+    if not key:
+        return None
+    try:
+        import urllib.parse
+        r = background._http_json("https://api.vesselfinder.com/status?" + urllib.parse.urlencode({"userkey": key, "format": "json"}), timeout=15)
+        r = r[0] if isinstance(r, list) and r else r
+        return r if isinstance(r, dict) else None
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)[:120]}
 
 
 @app.put("/api/admin/settings")
@@ -593,6 +616,17 @@ def admin_settings_put(s: SettingsIn, u=Depends(admin_user)):
         db.set_setting("openai_key_enc", security.encrypt(s.openai_key.strip()))
     if s.aisstream_key is not None and s.aisstream_key.strip():
         db.set_setting("aisstream_key_enc", security.encrypt(s.aisstream_key.strip()))
+    if s.bw_client_id is not None:
+        db.set_setting("bw_client_id", s.bw_client_id.strip() or None)
+        background.BW["tok"] = None
+    if s.bw_secret is not None and s.bw_secret.strip():
+        db.set_setting("bw_secret_enc", security.encrypt(s.bw_secret.strip()))
+        background.BW["tok"] = None
+    if s.vf_key is not None and s.vf_key.strip():
+        db.set_setting("vf_key_enc", security.encrypt(s.vf_key.strip()))
+    for k in ("vf_month_limit", "fleet_default_quota"):
+        if getattr(s, k) is not None:
+            db.set_setting(k, getattr(s, k))
     if s.news_feeds is not None:
         clean = [[str(n)[:80], str(u)[:400]] for n, u in s.news_feeds
                  if isinstance(u, str) and u.startswith(("http://", "https://"))]
@@ -626,7 +660,7 @@ def admin_test(u=Depends(admin_user)):
 
 @app.get("/api/admin/users")
 def admin_users(u=Depends(admin_user)):
-    rows = db.q("SELECT id,email AS login,role,disabled,monthly_limit_usd,created_at FROM users ORDER BY id")
+    rows = db.q("SELECT id,email AS login,role,disabled,monthly_limit_usd,fleet_quota,created_at FROM users ORDER BY id")
     ms = ai.month_start()
     for r in rows:
         r["spent_month"] = round(db.one("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE user_id=? AND ts>=?",
@@ -639,6 +673,8 @@ class UserUpd(BaseModel):
     role: str | None = None
     disabled: bool | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=-1, le=10000)
+    fleet_quota: int | None = Field(default=None, ge=-1, le=1000)
+    new_login: str | None = Field(default=None, max_length=32)
 
 
 @app.put("/api/admin/users/{uid}")
@@ -662,6 +698,15 @@ def admin_user_put(uid: int, b: UserUpd, u=Depends(admin_user)):
     if b.monthly_limit_usd is not None:
         db.run("UPDATE users SET monthly_limit_usd=? WHERE id=?",
                (None if b.monthly_limit_usd < 0 else b.monthly_limit_usd, uid))
+    if b.fleet_quota is not None:
+        db.run("UPDATE users SET fleet_quota=? WHERE id=?", (None if b.fleet_quota < 0 else b.fleet_quota, uid))
+    if b.new_login is not None:
+        nl = b.new_login.strip().lower()
+        if not LOGIN_RE.match(nl):
+            raise HTTPException(400, "Логин: 3–32 символа, латиница, цифры, точка, дефис, подчёркивание")
+        if db.one("SELECT id FROM users WHERE email=? AND id<>?", (nl, uid)):
+            raise HTTPException(400, "Такой логин уже занят")
+        db.run("UPDATE users SET email=? WHERE id=?", (nl, uid))
     return {"ok": True}
 
 
@@ -745,18 +790,104 @@ def sea_route(r: RouteIn, u=Depends(current_user)):
             "days": round(nm / (r.speed * 24), 2), "speed": r.speed}
 
 
+def fleet_quota(u):
+    if u.get("fleet_quota") is not None:
+        return u["fleet_quota"]
+    return 1000 if u["role"] == "admin" else int(db.get_setting("fleet_default_quota", 0))
+
+
 @app.get("/api/ais/{mmsi}")
 def ais_vessel(mmsi: int, u=Depends(current_user)):
     v = db.one("SELECT * FROM ais WHERE mmsi=?", (mmsi,))
+    mine = db.one("SELECT id,interval_h FROM fleet WHERE user_id=? AND mmsi=?", (u["id"], mmsi))
+    vp = db.one("SELECT * FROM vf_pos WHERE mmsi=?", (mmsi,)) if mine else None
+    if vp and (not v or vp["ts"] > v["ts"]):
+        v = {**(v or {}), **vp, "src": "vesselfinder"}
     if not v:
         raise HTTPException(404, "Судно не найдено или давно не выходило на связь")
-    track = db.q("SELECT ts,lat,lon,sog FROM ais_track WHERE mmsi=? AND ts>? ORDER BY ts", (mmsi, time.time() - 7 * 86400))
-    return {"vessel": v, "track": track}
+    since = time.time() - 7 * 86400
+    track = db.q("SELECT ts,lat,lon,sog FROM ais_track WHERE mmsi=? AND ts>?", (mmsi, since))
+    if mine:
+        track += db.q("SELECT ts,lat,lon,sog FROM vf_track WHERE mmsi=? AND ts>?", (mmsi, since))
+    track.sort(key=lambda p: p["ts"])
+    return {"vessel": v, "track": track, "tracked": mine}
+
+
+# ---------- мой флот: отслеживание конкретных судов ----------
+
+class FleetIn(BaseModel):
+    mmsi: int | None = Field(default=None, ge=100000000, le=999999999)
+    imo: int | None = Field(default=None, ge=1000000, le=9999999)
+    name: str | None = Field(default=None, max_length=80)
+    interval_h: int = Field(default=6, ge=1, le=48)
+
+
+def imo_ok(n):
+    d = [int(c) for c in str(n)]
+    return len(d) == 7 and sum(d[i] * (7 - i) for i in range(6)) % 10 == d[6]
+
+
+@app.get("/api/fleet")
+def fleet_list(u=Depends(current_user)):
+    rows = db.q("SELECT id,mmsi,imo,name,interval_h,created_at FROM fleet WHERE user_id=? ORDER BY id", (u["id"],))
+    for r in rows:
+        a = db.one("SELECT name,shiptype,lat,lon,sog,cog,draught,dest,eta,ts,src FROM ais WHERE mmsi=?", (r["mmsi"],)) if r["mmsi"] else None
+        vp = db.one("SELECT name,shiptype,lat,lon,sog,cog,draught,dest,eta,ts FROM vf_pos WHERE mmsi=?", (r["mmsi"],)) if r["mmsi"] else None
+        if vp:
+            vp["src"] = "vesselfinder"
+        r["pos"] = max([x for x in (a, vp) if x], key=lambda x: x["ts"], default=None)
+        if r["pos"] and not r["name"]:
+            r["name"] = r["pos"]["name"]
+    return {"items": rows, "quota": fleet_quota(u), "paid_source": bool(background.vf_key()),
+            "free_sources": sorted(background.AIS_SRC.keys())}
+
+
+@app.post("/api/fleet")
+def fleet_add(b: FleetIn, u=Depends(current_user)):
+    if not b.mmsi and not b.imo:
+        raise HTTPException(400, "Укажите MMSI (9 цифр) или IMO (7 цифр)")
+    if b.imo and not imo_ok(b.imo):
+        raise HTTPException(400, "Такого номера IMO не бывает: не сходится контрольная цифра")
+    n = db.one("SELECT COUNT(*) c FROM fleet WHERE user_id=?", (u["id"],))["c"]
+    if n >= fleet_quota(u):
+        raise HTTPException(403, "Лимит судов для отслеживания исчерпан. Расширить его может администратор.")
+    mmsi = b.mmsi
+    if not mmsi and b.imo:
+        hit = db.one("SELECT mmsi FROM ais WHERE imo=? UNION SELECT mmsi FROM vf_pos WHERE imo=? LIMIT 1", (b.imo, b.imo))
+        mmsi = hit["mmsi"] if hit else None
+    if db.one("SELECT id FROM fleet WHERE user_id=? AND (mmsi=? OR (imo IS NOT NULL AND imo=?))", (u["id"], mmsi or -1, b.imo or -1)):
+        raise HTTPException(400, "Это судно уже в вашем флоте")
+    name = (b.name or "").strip() or (db.one("SELECT name FROM ais WHERE mmsi=?", (mmsi,)) or {}).get("name") if mmsi else (b.name or "").strip()
+    fid = db.run("INSERT INTO fleet(user_id,mmsi,imo,name,interval_h,created_at) VALUES(?,?,?,?,?,?)",
+                 (u["id"], mmsi, b.imo, name or None, b.interval_h, db.now()))
+    return {"ok": True, "id": fid}
+
+
+class FleetUpd(BaseModel):
+    interval_h: int | None = Field(default=None, ge=1, le=48)
+    name: str | None = Field(default=None, max_length=80)
+
+
+@app.put("/api/fleet/{fid}")
+def fleet_upd(fid: int, b: FleetUpd, u=Depends(current_user)):
+    if not db.one("SELECT id FROM fleet WHERE id=? AND user_id=?", (fid, u["id"])):
+        raise HTTPException(404)
+    if b.interval_h:
+        db.run("UPDATE fleet SET interval_h=? WHERE id=?", (b.interval_h, fid))
+    if b.name is not None:
+        db.run("UPDATE fleet SET name=? WHERE id=?", (b.name.strip() or None, fid))
+    return {"ok": True}
+
+
+@app.delete("/api/fleet/{fid}")
+def fleet_del(fid: int, u=Depends(current_user)):
+    db.run("DELETE FROM fleet WHERE id=? AND user_id=?", (fid, u["id"]))
+    return {"ok": True}
 
 
 @app.get("/api/ais")
 def ais(u=Depends(current_user)):
-    rows = db.q("SELECT mmsi,name,shiptype,dest,lat,lon,sog,cog,ts,draught FROM ais WHERE ts>? ORDER BY ts DESC LIMIT 8000",
+    rows = db.q("SELECT mmsi,name,shiptype,dest,lat,lon,sog,cog,ts,draught,src FROM ais WHERE ts>? ORDER BY ts DESC LIMIT 8000",
                 (time.time() - 3 * 3600,))
     return {"enabled": True, "status": db.get_setting("ais_status"),
             "vessels": rows}

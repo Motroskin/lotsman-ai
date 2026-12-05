@@ -302,6 +302,186 @@ def _kystverket_loop():
         time.sleep(30)
 
 
+# --- Источник 2б: BarentsWatch (Норвегия) — бесплатно, нужен API-клиент (client_id + secret) ---
+BW = {"tok": None, "exp": 0}
+
+
+def bw_creds():
+    cid, enc = db.get_setting("bw_client_id"), db.get_setting("bw_secret_enc")
+    return (cid, security.decrypt(enc)) if cid and enc else None
+
+
+def _http_json(url, data=None, headers=None, form=None, timeout=60):
+    import urllib.parse
+    import urllib.request
+    h = {"Accept": "application/json", "User-Agent": "Lotsman/1.0 (+https://lotsmanai.com)"}
+    h.update(headers or {})
+    body = None
+    if form is not None:
+        body = urllib.parse.urlencode(form).encode()
+        h["Content-Type"] = "application/x-www-form-urlencoded"
+    elif data is not None:
+        body = json.dumps(data).encode()
+        h["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=h, method="POST" if body is not None else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"null")
+
+
+def _iso_ts(s):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _eta_short(s):
+    from datetime import datetime
+    try:
+        d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        return d.strftime("%d.%m %H:%M") if d.year > 2000 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _barentswatch_loop():
+    import urllib.error
+    while True:
+        c = bw_creds()
+        if not c:
+            AIS_SRC.pop("barentswatch", None)
+            time.sleep(60)
+            continue
+        try:
+            if not BW["tok"] or time.time() > BW["exp"] - 120:
+                t = _http_json("https://id.barentswatch.no/connect/token",
+                               form={"client_id": c[0], "client_secret": c[1], "scope": "ais",
+                                     "grant_type": "client_credentials"})
+                BW.update(tok=t["access_token"], exp=time.time() + int(t.get("expires_in", 3600)))
+            rows = _http_json("https://live.ais.barentswatch.no/live/v1/latest/combined",
+                              data={"modelType": "Full", "modelFormat": "Json", "shipTypes": sorted(KEEP_TYPES)},
+                              headers={"Authorization": "bearer " + BW["tok"]}, timeout=120) or []
+            n = 0
+            for m in rows:
+                ts = _iso_ts(m.get("msgtime")) or time.time()
+                if ts < time.time() - AIS_TTL or m.get("latitude") is None:
+                    continue
+                d = m.get("draught")
+                d = (d / 10 if d and d > 25 else d) or None
+                _upd(m.get("mmsi"), "barentswatch", lat=m.get("latitude"), lon=m.get("longitude"),
+                     sog=m.get("speedOverGround"), cog=m.get("courseOverGround"), ts=ts,
+                     type=m.get("shipType"), name=m.get("name"), dest=m.get("destination"),
+                     draught=d, imo=m.get("imoNumber") or None, eta=_eta_short(m.get("eta")))
+                n += 1
+            _src("barentswatch", True, add=n)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                BW["tok"] = None
+            _src("barentswatch", False, f"HTTP {e.code}")
+        except Exception as e:  # noqa: BLE001
+            _src("barentswatch", False, e)
+        time.sleep(120)
+
+
+# --- Платное отслеживание: VesselFinder API по ключу администратора, только суда из «Моего флота» ---
+def vf_key():
+    enc = db.get_setting("vf_key_enc")
+    return security.decrypt(enc) if enc else None
+
+
+def vf_used():
+    u = db.get_setting("vf_used") or {}
+    month = time.strftime("%Y-%m", time.gmtime())
+    return u if u.get("month") == month else {"month": month, "credits": 0}
+
+
+def _vf_parse_ts(s):
+    try:
+        return calendar.timegm(time.strptime(str(s).replace(" UTC", ""), "%Y-%m-%d %H:%M:%S"))
+    except (TypeError, ValueError):
+        return None
+
+
+def vf_poll_once():
+    """Запрашивает позиции судов из «Моих флотов», у которых нет свежих данных из бесплатных источников."""
+    import urllib.parse
+    key = vf_key()
+    if not key:
+        return 0
+    used = vf_used()
+    left = int(db.get_setting("vf_month_limit", 3000)) - used["credits"]
+    if left <= 0:
+        db.set_setting("vf_status", {"ok": True, "error": "месячный лимит кредитов исчерпан", "at": time.time()})
+        return 0
+    now = time.time()
+    fetched = {r["k"]: r["fetched"] for r in db.q("SELECT k,fetched FROM vf_fetch")}
+    free = {r["mmsi"]: r["ts"] for r in db.q("SELECT mmsi,ts FROM ais")}
+    due_m, due_i = [], []
+    for r in db.q("SELECT mmsi, imo, MIN(interval_h) ih FROM fleet GROUP BY COALESCE(mmsi, -imo)"):
+        win = r["ih"] * 3600
+        k = f"m{r['mmsi']}" if r["mmsi"] else f"i{r['imo']}"
+        if r["mmsi"] and free.get(r["mmsi"]) and now - free[r["mmsi"]] < win:
+            continue                                  # бесплатный источник свежий — не тратим кредиты
+        if fetched.get(k) and now - fetched[k] < win:
+            continue
+        (due_m if r["mmsi"] else due_i).append((k, r["mmsi"] or r["imo"]))
+    spent = 0
+    for field, due in (("mmsi", due_m), ("imo", due_i)):
+        due = due[:max(0, left - spent)]
+        for i in range(0, len(due), 50):
+            part = due[i:i + 50]
+            url = "https://api.vesselfinder.com/vessels?" + urllib.parse.urlencode(
+                {"userkey": key, field: ",".join(str(x[1]) for x in part), "format": "json"})
+            res = _http_json(url, timeout=60)
+            if isinstance(res, dict) and res.get("error"):
+                raise RuntimeError(res["error"])
+            items = res if isinstance(res, list) else []
+            c = db.conn()
+            c.execute("BEGIN")
+            for it in items:
+                a = it.get("AIS", it) if isinstance(it, dict) else {}
+                if a.get("LATITUDE") is None or not a.get("MMSI"):
+                    continue
+                ts = _vf_parse_ts(a.get("TIMESTAMP")) or now
+                c.execute("INSERT INTO vf_pos(mmsi,imo,name,shiptype,lat,lon,sog,cog,draught,dest,eta,ts) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(mmsi) DO UPDATE SET imo=excluded.imo, "
+                          "name=excluded.name, shiptype=excluded.shiptype, lat=excluded.lat, lon=excluded.lon, "
+                          "sog=excluded.sog, cog=excluded.cog, draught=excluded.draught, dest=excluded.dest, "
+                          "eta=excluded.eta, ts=excluded.ts",
+                          (a["MMSI"], a.get("IMO") or None, (a.get("NAME") or "").strip(), a.get("TYPE"),
+                           a["LATITUDE"], a["LONGITUDE"], a.get("SPEED"), a.get("COURSE"), a.get("DRAUGHT") or None,
+                           (a.get("DESTINATION") or "").strip()[:40], (a.get("ETA") or "")[:16] or a.get("ETA_AIS"), ts))
+                c.execute("INSERT INTO vf_track VALUES(?,?,?,?,?)", (a["MMSI"], ts, a["LATITUDE"], a["LONGITUDE"], a.get("SPEED")))
+                if field == "imo" and a.get("IMO"):
+                    c.execute("UPDATE fleet SET mmsi=? WHERE imo=? AND mmsi IS NULL", (a["MMSI"], a["IMO"]))
+                    c.execute("INSERT INTO vf_fetch(k,fetched) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET fetched=excluded.fetched",
+                              (f"m{a['MMSI']}", now))
+                spent += 1
+            for k, _ in part:
+                c.execute("INSERT INTO vf_fetch(k,fetched) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET fetched=excluded.fetched", (k, now))
+            c.execute("DELETE FROM vf_track WHERE ts < ?", (now - 30 * 86400,))
+            c.execute("COMMIT")
+    used["credits"] += spent
+    db.set_setting("vf_used", used)
+    db.set_setting("vf_status", {"ok": True, "error": None, "at": now, "last_credits": spent})
+    return spent
+
+
+def _vf_loop():
+    time.sleep(60)
+    while True:
+        try:
+            vf_poll_once()
+        except Exception as e:  # noqa: BLE001
+            try:
+                db.conn().execute("ROLLBACK")
+            except Exception:
+                pass
+            db.set_setting("vf_status", {"ok": False, "error": str(e)[:200], "at": time.time()})
+        time.sleep(600)
+
+
 # --- Источник 3: aisstream.io — глобальный, нужен ключ (выдача новых ключей сейчас закрыта) ---
 def _ais_loop():
     from websockets.sync.client import connect
@@ -447,8 +627,10 @@ def start():
     threading.Thread(target=_news_loop, daemon=True, name="news").start()
     threading.Thread(target=_ais_loop, daemon=True, name="ais").start()
     threading.Thread(target=_digitraffic_loop, daemon=True, name="ais-digitraffic").start()
-    threading.Thread(target=_kystverket_loop, daemon=True, name="ais-kystverket").start()
+    # Kystverket (TCP 5631) с сервера недоступен по таймауту; Норвегия идёт через BarentsWatch
     threading.Thread(target=_flush_loop, daemon=True, name="ais-flush").start()
+    threading.Thread(target=_barentswatch_loop, daemon=True, name="ais-barentswatch").start()
+    threading.Thread(target=_vf_loop, daemon=True, name="vf").start()
     threading.Thread(target=_seed_loop, daemon=True, name="seed").start()
     threading.Thread(target=_kb_loop, daemon=True, name="kb").start()
     return True

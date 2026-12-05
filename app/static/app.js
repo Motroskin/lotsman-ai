@@ -579,16 +579,19 @@ const AVOID = [["suez", "Суэц"], ["panama", "Панама"], ["babalmandab",
 const VCOL = { gas: "#E9A23B", cargo: "#7DB8EA" };
 const vkind = t => t >= 80 && t <= 89 ? "gas" : "cargo";
 const vkindLabel = t => t >= 80 && t <= 89 ? "Танкер или газовоз" : "Грузовое судно";
-const SRC_NAME = { digitraffic: "Digitraffic (Финляндия)", kystverket: "Kystverket (Норвегия)", aisstream: "aisstream.io" };
+const SRC_NAME = { digitraffic: "Digitraffic (Финляндия)", barentswatch: "BarentsWatch (Норвегия)", kystverket: "Kystverket (Норвегия)", aisstream: "aisstream.io", vesselfinder: "VesselFinder (платно)" };
+const SRC_REGION = { digitraffic: "Балтика", barentswatch: "Норвегия и Баренцево море", aisstream: "Весь мир" };
+const mtLink = v => `https://www.marinetraffic.com/en/ais/home/centerx:${(+v.lon).toFixed(3)}/centery:${(+v.lat).toFixed(3)}/zoom:12`;
+const vfLink = v => `https://www.vesselfinder.com/vessels/details/${v.imo || v.mmsi}`;
 const escH = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function ago(ts) { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? "только что" : m < 60 ? `${m} мин назад` : m < 1440 ? `${Math.floor(m / 60)} ч ${m % 60} мин назад` : fmtWhen(ts); }
-function vIcon(v, sel) {
-  const col = VCOL[vkind(v.shiptype)], moving = (v.sog || 0) >= 0.8 && v.cog != null && v.cog < 360;
-  const ring = sel ? "stroke:#fff;stroke-width:2" : "stroke:#0A1A2A;stroke-width:1";
+function vIcon(v, sel, mine) {
+  const col = mine ? "#FFD27A" : VCOL[vkind(v.shiptype)], moving = (v.sog || 0) >= 0.8 && v.cog != null && v.cog < 360;
+  const ring = sel ? "stroke:#fff;stroke-width:2" : mine ? "stroke:#fff;stroke-width:1.4" : "stroke:#0A1A2A;stroke-width:1";
   const html = moving
     ? `<svg width="14" height="18" viewBox="0 0 14 18" style="transform:rotate(${v.cog}deg)"><path d="M7 1 13 17 7 13 1 17Z" style="fill:${col};${ring}"/></svg>`
     : `<svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="3.6" style="fill:${col};${ring}"/></svg>`;
-  return L.divIcon({ className: "vmark", html, iconSize: moving ? [14, 18] : [10, 10], iconAnchor: moving ? [7, 9] : [5, 5] });
+  return L.divIcon({ className: "vmark" + (mine ? " mine" : ""), html: html + (mine ? `<b class="vname">${escH(v.name || v.mmsi)}</b>` : ""), iconSize: moving ? [14, 18] : [10, 10], iconAnchor: moving ? [7, 9] : [5, 5] });
 }
 async function viewMap() {
   const panel = h("aside", { class: "mappanel" }), card = h("aside", { class: "vcard", hidden: true });
@@ -618,19 +621,29 @@ async function viewMap() {
   const trackLayer = L.layerGroup().addTo(worldMap), routeLayer = L.layerGroup().addTo(worldMap);
 
   /* --- суда --- */
-  const F = { gas: true, cargo: true, state: "all", vmin: 0, vmax: 30 };
-  let V = [], sel = null, aisInfo = null;
-  const pass = v => F[vkind(v.shiptype)] && (F.state === "all" || (F.state === "moving") === ((v.sog || 0) >= 0.8)) && (v.sog || 0) >= F.vmin && (v.sog || 0) <= F.vmax;
+  const F = { gas: true, cargo: true, state: "all", vmin: 0, vmax: 30, src: { digitraffic: true, barentswatch: true, aisstream: true }, fleet: true };
+  let V = [], sel = null, aisInfo = null, FL = { items: [], quota: 0 };
+  const fleetSet = () => new Set(FL.items.map(i => i.mmsi).filter(Boolean));
+  const pass = v => F[vkind(v.shiptype)] && F.src[v.src] !== false && (F.state === "all" || (F.state === "moving") === ((v.sog || 0) >= 0.8)) && (v.sog || 0) >= F.vmin && (v.sog || 0) <= F.vmax;
   function paintVessels() {
     layers.ais.clearLayers();
-    const shown = V.filter(pass);
+    const mine = fleetSet();
+    const shown = V.filter(v => !mine.has(v.mmsi) && pass(v));
     shown.forEach(v => L.marker([v.lat, v.lon], { icon: vIcon(v, sel === v.mmsi), keyboard: false, zIndexOffset: sel === v.mmsi ? 1000 : 0 })
       .on("click", () => openVessel(v.mmsi)).bindTooltip(escH(v.name || "MMSI " + v.mmsi), { direction: "top", offset: [0, -8] }).addTo(layers.ais));
-    count.textContent = `Суда на карте: ${nf(shown.length)} из ${nf(V.length)} · Терминалы СПГ: ${terminals.length}`;
+    let nMine = 0;
+    if (F.fleet) FL.items.forEach(i => { if (!i.pos || !i.mmsi) return; nMine++;
+      const v = { ...i.pos, mmsi: i.mmsi, name: i.name || i.pos.name };
+      L.marker([v.lat, v.lon], { icon: vIcon(v, sel === v.mmsi, true), keyboard: false, zIndexOffset: 2000 })
+        .on("click", () => openVessel(v.mmsi)).addTo(layers.ais); });
+    count.textContent = `Суда на карте: ${nf(shown.length + nMine)}${nMine ? ` (мой флот: ${nMine})` : ""} · Терминалы СПГ: ${terminals.length}`;
     aisNote.textContent = V.length ? "Береговые станции: Балтика и побережье Норвегии с Баренцевым морем. В открытом океане покрытия нет." : "Данные AIS собираются — через пару минут суда появятся.";
   }
   async function loadAis() {
-    try { const d = await api("/api/ais"); V = d.vessels; aisInfo = d.status; paintVessels(); paintSources(); } catch (e) { aisNote.textContent = e.message; }
+    try {
+      const [d, f] = await Promise.all([api("/api/ais"), api("/api/fleet").catch(() => FL)]);
+      V = d.vessels; aisInfo = d.status; FL = f; paintVessels(); paintSources(); if (cur === "fleet") paintFleet();
+    } catch (e) { aisNote.textContent = e.message; }
   }
   clearInterval(aisTimer); aisTimer = setInterval(() => { if (worldMap && worldMap.hasLayer(layers.ais)) loadAis(); }, 60000);
 
@@ -654,10 +667,19 @@ async function viewMap() {
         h("div", { class: "wide" }, h("small", {}, "Назначение (как ввёл экипаж)"), h("b", {}, v.dest || "—")),
         h("div", { class: "wide" }, h("small", {}, "Сигнал"), h("b", {}, `${ago(v.ts)} · ${SRC_NAME[v.src] || v.src || "AIS"}`))),
       h("p", { class: "note", style: "margin:10px 0" }, tr.length > 1 ? `Трек за ${Math.max(1, Math.round((d.track[d.track.length - 1].ts - d.track[0].ts) / 86400))} сут по береговым станциям: ${nf(tr.length)} точек, около ${nf(nm)} миль.` : "Трек появится, когда накопятся новые позиции (храним 7 суток)."),
+      h("div", { class: "row", style: "margin-bottom:8px" },
+        d.tracked ? h("button", { class: "btn onDark small", onclick: async () => { await api("/api/fleet/" + d.tracked.id, { method: "DELETE" }); toast("Убрано из моего флота"); await loadAis(); openVessel(v.mmsi); } }, "Убрать из моего флота")
+          : h("button", { class: "btn onDark small", onclick: () => addToFleet({ mmsi: v.mmsi, imo: v.imo || undefined, name: v.name || undefined }, () => openVessel(v.mmsi)) }, "Отслеживать"),
+        h("a", { class: "btn onDark small", href: mtLink(v), target: "_blank", rel: "noopener noreferrer", title: "MarineTraffic откроется на месте судна" }, "MarineTraffic"),
+        h("a", { class: "btn onDark small", href: vfLink(v), target: "_blank", rel: "noopener noreferrer" }, "VesselFinder")),
       h("div", { class: "row" },
         h("button", { class: "btn amber small", onclick: () => askToChat(ask) }, "Спросить Лоцмана"),
         h("button", { class: "btn onDark small", onclick: () => { setPoint("from", [+v.lon.toFixed(3), +v.lat.toFixed(3)], v.name || "MMSI " + v.mmsi); showTab("route"); } }, "Маршрут отсюда"),
         h("button", { class: "btn onDark small", onclick: () => worldMap.flyTo([v.lat, v.lon], Math.max(worldMap.getZoom(), 7)) }, "Приблизить")));
+  }
+  async function addToFleet(body, then) {
+    try { await api("/api/fleet", { method: "POST", body: { interval_h: 6, ...body } }); toast("Судно в моём флоте"); await loadAis(); then && then(); }
+    catch (e) { toast(e.message, true); }
   }
   const hav = (a, b) => { const R = 3440.065, r = Math.PI / 180, dl = (b[0] - a[0]) * r, dn = (b[1] - a[1]) * r;
     const x = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
@@ -673,7 +695,12 @@ async function viewMap() {
       h("span", { class: "sw", style: `background:${VCOL[vkind(v.shiptype)]}` }), h("span", {}, v.name || "MMSI " + v.mmsi, h("small", {}, `${vkindLabel(v.shiptype)} · ${nf(v.sog, 1)} уз${v.dest ? " · " + v.dest : ""}`)))),
       ...ts.map(t => h("button", { onclick: () => { sres.hidden = true; worldMap.flyTo([t.lat, t.lon], 7); tmarks.get(t.name).openPopup(); } },
         h("span", { class: "sw", style: `background:${t.kind === "export" ? "#E9A23B" : "#7FB3E0"}` }), h("span", {}, t.name, h("small", {}, `${t.country} · ${t.kind === "export" ? "экспорт СПГ" : "приём СПГ"}`)))),
-      ...(vs.length + ts.length ? [] : [h("p", { class: "note" }, "Ничего не нашлось. Суда видны только в зоне береговых станций.")]));
+      ...(vs.length + ts.length ? [] : [h("p", { class: "note" }, "На нашей карте не нашлось: живые суда видны в Балтике и у Норвегии.")]),
+      h("div", { class: "sext" },
+        /^\d{9}$/.test(q) || /^\d{7}$/.test(q) ? h("button", { onclick: () => { sres.hidden = true; addToFleet(q.length === 9 ? { mmsi: +q } : { imo: +q }); } }, `Отслеживать ${q.length === 9 ? "MMSI" : "IMO"} ${q}`) : null,
+        h("a", { href: /^\d{7,9}$/.test(q) ? `https://www.vesselfinder.com/vessels/details/${q}` : `https://www.vesselfinder.com/vessels?name=${encodeURIComponent(sinp.value.trim())}`, target: "_blank", rel: "noopener noreferrer" }, `Найти «${sinp.value.trim()}» в VesselFinder`),
+        h("a", { href: "https://www.marinetraffic.com/", target: "_blank", rel: "noopener noreferrer",
+          onclick: () => { try { navigator.clipboard.writeText(sinp.value.trim()); toast("Запрос скопирован — вставьте его в поиск MarineTraffic"); } catch (_) {} } }, "Искать в MarineTraffic (запрос скопируется)")));
   });
   sinp.addEventListener("blur", () => setTimeout(() => { sres.hidden = true; }, 200));
   sinp.addEventListener("focus", () => { if (sinp.value.trim().length >= 2) sinp.dispatchEvent(new Event("input")); });
@@ -693,7 +720,11 @@ async function viewMap() {
   const sources = h("div", { class: "srcs" });
   function paintSources() {
     const s = (aisInfo && aisInfo.sources) || {};
-    sources.replaceChildren(...Object.entries(s).map(([k, v]) => h("div", {}, h("span", { class: "sw", style: `background:${v.ok ? "#2A9165" : "#C8473D"}` }), `${SRC_NAME[k] || k}: ${v.ok ? "на связи" : "нет связи"}`)));
+    const keys = ["digitraffic", "barentswatch", ...Object.keys(s).filter(k => !["digitraffic", "barentswatch", "kystverket"].includes(k))];
+    sources.replaceChildren(...keys.map(k => { const st = s[k], n = V.filter(v => v.src === k).length;
+      return h("label", { class: "check" }, h("input", { type: "checkbox", checked: F.src[k] !== false, disabled: !st, onchange: e => { F.src[k] = e.target.checked; paintVessels(); } }),
+        h("span", { class: "sw", style: `background:${!st ? "#4A5D70" : st.ok ? "#2A9165" : "#C8473D"}` }),
+        h("span", {}, SRC_REGION[k] || SRC_NAME[k] || k, h("small", { class: "srcn" }, !st ? (k === "barentswatch" ? "не подключено — нужен бесплатный ключ" : "не подключено") : `${SRC_NAME[k] || k} · ${st.ok ? nf(n) + " судов" : "нет связи"}`))); }));
   }
   const kindChk = (k, label) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: F[k], onchange: e => { F[k] = e.target.checked; paintVessels(); } }),
     h("span", { class: "sw", style: `background:${VCOL[k]}` }), label);
@@ -703,7 +734,7 @@ async function viewMap() {
   const vmax = h("input", { class: "inp", type: "number", min: 0, max: 40, value: 30, "aria-label": "Скорость до, уз", oninput: e => { F.vmax = e.target.value === "" ? 99 : +e.target.value; paintVessels(); } });
   const tabShips = h("div", {}, h("h4", {}, "Тип"), kindChk("gas", "Танкеры и газовозы"), kindChk("cargo", "Грузовые"),
     h("h4", {}, "Состояние"), stTabs, h("h4", {}, "Скорость, уз"), h("div", { class: "row", style: "flex-wrap:nowrap" }, vmin, h("span", { class: "note" }, "—"), vmax),
-    h("h4", {}, "Источники"), sources, aisNote,
+    h("h4", {}, "Районы (живые данные)"), sources, aisNote,
     h("p", { class: "note", style: "margin-top:8px" }, "Стрелка — судно на ходу и его курс, кружок — стоит. Клик по судну открывает карточку и трек."));
 
   // маршрут
@@ -746,11 +777,36 @@ async function viewMap() {
     h("p", { class: "note", style: "margin:10px 0 6px" }, "Обходить:"), h("div", { class: "avoid" }, ...avoidBoxes), build, result,
     h("p", { class: "note", style: "margin-top:8px" }, "Пока открыта эта вкладка, клик по карте ставит точки «откуда» и «куда»."));
 
-  const TABS = { layers: ["Слои", tabLayers], ships: ["Суда", tabShips], route: ["Маршрут", tabRoute] };
+  const tabFleet = h("div");
+  function paintFleet() {
+    const used = FL.items.length, q = FL.quota || 0;
+    const id = h("input", { class: "inp", placeholder: "MMSI (9 цифр) или IMO (7 цифр)", inputmode: "numeric" });
+    const add = h("button", { class: "btn amber small", onclick: () => { const t = id.value.replace(/\D/g, ""); if (!/^\d{7}$|^\d{9}$/.test(t)) return toast("Нужен MMSI из 9 цифр или IMO из 7", true); addToFleet(t.length === 9 ? { mmsi: +t } : { imo: +t }); } }, "Добавить");
+    const AGE = ts => ts ? ago(ts) : "нет данных";
+    tabFleet.replaceChildren(
+      h("h4", {}, `Мой флот · ${used} из ${q}`),
+      q ? h("div", { class: "row", style: "flex-wrap:nowrap" }, id, add)
+        : h("p", { class: "note" }, "Отслеживание конкретных судов — платная функция. Лимит судов выдаёт администратор."),
+      h("p", { class: "note", style: "margin:8px 0" }, FL.paid_source
+        ? "Когда судно вне Балтики и Норвегии, позиция запрашивается у VesselFinder с выбранной частотой (береговые станции)."
+        : "Платный источник пока не подключён: позиции берутся из открытых данных Балтики и Норвегии."),
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: F.fleet, onchange: e => { F.fleet = e.target.checked; paintVessels(); } }), h("span", { class: "sw", style: "background:#FFD27A" }), "Показывать мой флот на карте"),
+      h("div", { class: "fleetlist" }, ...(FL.items.length ? FL.items.map(i => {
+        const p = i.pos, sel2 = h("select", { class: "inp", "aria-label": "Частота обновления", onchange: async e => { await api("/api/fleet/" + i.id, { method: "PUT", body: { interval_h: +e.target.value } }); toast("Частота сохранена"); } },
+          ...[[1, "каждый час"], [6, "каждые 6 ч"], [12, "каждые 12 ч"], [24, "раз в сутки"]].map(([v, l]) => h("option", { value: v, selected: i.interval_h === v }, l)));
+        return h("div", { class: "fitem" },
+          h("button", { class: "fname", onclick: () => { if (p && i.mmsi) { worldMap.flyTo([p.lat, p.lon], Math.max(worldMap.getZoom(), 7)); openVessel(i.mmsi); } else toast("Позиции пока нет: судно вне зоны открытых данных" + (FL.paid_source ? ", ждём ответа VesselFinder" : ""), !p); } },
+            h("b", {}, i.name || (i.mmsi ? "MMSI " + i.mmsi : "IMO " + i.imo)),
+            h("small", {}, p ? `${nf(p.sog, 1)} уз · ${p.dest || "назначение не указано"} · ${AGE(p.ts)} · ${SRC_NAME[p.src] || p.src}` : `${i.mmsi ? "MMSI " + i.mmsi : "IMO " + i.imo} · позиции пока нет`)),
+          h("div", { class: "row", style: "flex-wrap:nowrap;margin-top:6px" }, sel2,
+            h("button", { class: "iconbtn", title: "Убрать из флота", "aria-label": "Убрать из флота", onclick: async () => { await api("/api/fleet/" + i.id, { method: "DELETE" }); loadAis(); } }, icon("close"))));
+      }) : [h("p", { class: "note" }, "Пока пусто. Найдите судно на карте и нажмите «Отслеживать» или введите его MMSI / IMO.")])));
+  }
+  const TABS = { layers: ["Слои", tabLayers], ships: ["Суда", tabShips], fleet: ["Мой флот", tabFleet], route: ["Маршрут", tabRoute] };
   let cur = "layers";
   const tabBar = h("div", { class: "utabs dark", role: "tablist" }, ...Object.entries(TABS).map(([k, [l]]) => h("button", { "data-k": k, onclick: () => showTab(k) }, l)));
   const body = h("div", { class: "pbody" });
-  function showTab(k) { cur = k; [...tabBar.children].forEach(b => b.classList.toggle("on", b.dataset.k === k)); body.replaceChildren(TABS[k][1]); worldMap.getContainer().style.cursor = k === "route" ? "crosshair" : ""; }
+  function showTab(k) { cur = k; [...tabBar.children].forEach(b => b.classList.toggle("on", b.dataset.k === k)); if (k === "fleet") paintFleet(); body.replaceChildren(TABS[k][1]); worldMap.getContainer().style.cursor = k === "route" ? "crosshair" : ""; }
   panel.append(tabBar, body);
   showTab("layers");
   loadAis();
@@ -866,6 +922,12 @@ function resetPw(x) {
     close => [h("button", { class: "btn ghost", onclick: close }, "Отмена"), h("button", { class: "btn", onclick: async () => {
       try { await api("/api/admin/users/" + x.id, { method: "PUT", body: { new_password: p.value } }); close(); toast("Пароль обновлён"); } catch (e) { toast(e.message, true); } } }, "Установить")]);
 }
+function renameUser(x) {
+  const inp = h("input", { class: "inp", value: x.login, autocomplete: "off" });
+  modal("Новый логин для " + x.login, h("div", {}, h("label", { class: "field" }, h("span", {}, "Латиница, цифры, точка, дефис, 3–32 символа. Логин виден другим как автор опубликованных проектов."), inp)),
+    close => [h("button", { class: "btn ghost", onclick: close }, "Отмена"), h("button", { class: "btn", onclick: async () => {
+      try { await api("/api/admin/users/" + x.id, { method: "PUT", body: { new_login: inp.value } }); close(); toast("Логин изменён"); viewAdmin(); } catch (e) { toast(e.message, true); } } }, "Сохранить")]);
+}
 async function viewAdmin() {
   const box = pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Админка"), h("p", {}, "Ключи сервисов, лимиты расходов, пользователи, база методик и источники новостей."))));
   let s; try { s = await api("/api/admin/settings"); } catch (e) { box.append(h("div", { class: "err" }, e.message)); return; }
@@ -876,6 +938,11 @@ async function viewAdmin() {
   const reg = h("input", { type: "checkbox", checked: s.registration_open });
   const feeds = h("textarea", { class: "inp", rows: 7, style: "font-size:14px" }, (s.news_feeds || []).map(f => f[0] + " | " + f[1]).join("\n"));
   const testOut = h("span", { class: "note" });
+  const bwId = h("input", { class: "inp", autocomplete: "off", value: s.bw_client_id || "", placeholder: "например, you@example.com:lotsman" });
+  const bwSecret = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: s.bw_secret_set ? "Задан. Введите новый, чтобы заменить" : "secret из личного кабинета BarentsWatch" });
+  const vfKey = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: s.vf_key_set ? "Ключ задан. Введите новый, чтобы заменить" : "userkey VesselFinder API" });
+  const vfLim = h("input", { class: "inp", type: "number", min: 0, step: 100, value: s.vf_month_limit });
+  const fq = h("input", { class: "inp", type: "number", min: 0, max: 1000, value: s.fleet_default_quota });
   const mrow = k => { const m = s.models[k], f = {}; const inp = (n, w = 90) => f[n] = h("input", { value: m[n], style: `width:${w}px` });
     return [h("tr", {}, h("td", {}, k), h("td", {}, inp("id", 150)), h("td", {}, inp("in", 64)), h("td", {}, inp("cached", 64)), h("td", {}, inp("out", 64))), f]; };
   const [rs, fs] = mrow("sol"), [ra, fa] = mrow("astra");
@@ -884,6 +951,7 @@ async function viewAdmin() {
   const save = async () => {
     try {
       await api("/api/admin/settings", { method: "PUT", body: { openai_key: key.value || null, aisstream_key: aisKey.value || null,
+        bw_client_id: bwId.value.trim(), bw_secret: bwSecret.value || null, vf_key: vfKey.value || null, vf_month_limit: +vfLim.value, fleet_default_quota: +fq.value,
         user_monthly_limit_usd: +ul.value, global_monthly_limit_usd: +gl.value, registration_open: reg.checked,
         news_feeds: feeds.value.split("\n").map(l => l.split("|").map(x => x.trim())).filter(x => x.length === 2 && x[1]),
         models: { sol: { ...s.models.sol, id: fs.id.value, in: +fs.in.value, cached: +fs.cached.value, out: +fs.out.value }, astra: { ...s.models.astra, id: fa.id.value, in: +fa.in.value, cached: +fa.cached.value, out: +fa.out.value } } } });
@@ -899,10 +967,21 @@ async function viewAdmin() {
       h("div", { class: "row" }, h("button", { class: "btn", onclick: save }, "Сохранить"),
         h("button", { class: "btn ghost", onclick: async () => { testOut.textContent = "Проверяю…"; const r = await api("/api/admin/test", { method: "POST" }); testOut.textContent = r.ok ? "✅ Работает: " + r.answer : "❌ " + r.error; } }, "Проверить связь с OpenAI"), testOut)),
     h("div", { class: "sheet" }, h("h3", { style: "font-size:22px;margin-bottom:12px" }, "Карта и новости"),
-      h("label", { class: "field" }, h("span", {}, "Живые суда: Digitraffic и Kystverket работают без ключа. Ключ aisstream.io добавит весь мир, если он у вас есть (новые сейчас не выдают). Статус: " + aisSt), aisKey),
+      h("p", { class: "note", style: "margin-top:0" }, "Живые суда. Статус: " + aisSt),
+      h("label", { class: "field" }, h("span", {}, "BarentsWatch (Норвегия, бесплатно): client_id"), bwId),
+      h("label", { class: "field" }, h("span", {}, "BarentsWatch: client secret. Хранится зашифрованным"), bwSecret),
+      h("label", { class: "field" }, h("span", {}, "aisstream.io (если ключ уже есть; новые не выдают)"), aisKey),
       h("label", { class: "field" }, h("span", {}, "Источники новостей (RSS), по одному в строке: Название | адрес"), feeds),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: save }, "Сохранить"),
         h("button", { class: "btn ghost", onclick: async () => { const r = await api("/api/admin/news/refresh", { method: "POST" }); toast("Лента обновлена, обработано записей: " + r.added); } }, "Обновить ленту сейчас")))));
+  const vb = s.vf_balance, vs = s.vf_status;
+  box.append(h("div", { class: "section-title" }, "Платное отслеживание судов"),
+    h("div", { class: "sheet" },
+      h("p", { class: "note", style: "margin-top:0" }, "Суда из «Моих флотов» пользователей, которых нет в открытых данных, запрашиваются у VesselFinder (1 кредит за позицию, береговые станции). Кредиты покупаются у VesselFinder пакетами. Прежде чем показывать данные пользователям, проверьте условия лицензии VesselFinder."),
+      h("div", { class: "two", style: "gap:12px" }, h("label", { class: "field" }, h("span", {}, "Ключ VesselFinder API"), vfKey), h("label", { class: "field" }, h("span", {}, "Предел кредитов в месяц"), vfLim)),
+      h("label", { class: "field", style: "max-width:320px" }, h("span", {}, "Судов на пользователя по умолчанию (0 — функция выключена)"), fq),
+      h("p", { class: "note" }, `Отслеживается судов: ${s.fleet_total}. Потрачено в этом месяце: ${nf(s.vf_used.credits)} кр.` + (vb ? (vb.error ? ` Баланс: ошибка (${vb.error}).` : ` Остаток у VesselFinder: ${nf(vb.CREDITS)} кр.`) : "") + (vs ? ` Последний опрос: ${vs.ok ? "успешно" : "ошибка — " + vs.error}, ${fmtWhen(vs.at)}.` : "")),
+      h("button", { class: "btn", onclick: save }, "Сохранить")));
   box.append(h("div", { class: "section-title" }, "Модели и цены, $ за 1 млн токенов"),
     h("div", { class: "sheet" }, h("table", { class: "list" }, h("tr", {}, h("th", {}, ""), h("th", {}, "ID модели"), h("th", {}, "Вход"), h("th", {}, "Кэш"), h("th", {}, "Выход")), rs, ra),
       h("p", { class: "note", style: "margin-bottom:0" }, "Цены нужны для учёта лимитов. Когда выйдут новые модели, достаточно поменять ID и цены и нажать «Сохранить» выше.")));
@@ -922,11 +1001,13 @@ async function viewAdmin() {
   loadKb();
   const users = await api("/api/admin/users");
   box.append(h("div", { class: "section-title" }, "Пользователи"),
-    h("table", { class: "list" }, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Роль"), h("th", {}, "Расход за месяц"), h("th", {}, "Свой лимит, $"), h("th", {}, "")),
+    h("table", { class: "list" }, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Роль"), h("th", {}, "Расход за месяц"), h("th", {}, "Свой лимит, $"), h("th", {}, "Судов"), h("th", {}, "")),
       ...users.map(x => { const lim = h("input", { type: "number", step: "0.5", placeholder: "общий", value: x.monthly_limit_usd ?? "" });
-        return h("tr", {}, h("td", {}, x.login), h("td", {}, x.role === "admin" ? "админ" : "пользователь"), h("td", {}, usd(x.spent_month)), h("td", {}, lim),
+        const fql = h("input", { type: "number", min: 0, max: 1000, placeholder: "общий", value: x.fleet_quota ?? "" });
+        return h("tr", {}, h("td", {}, x.login), h("td", {}, x.role === "admin" ? "админ" : "пользователь"), h("td", {}, usd(x.spent_month)), h("td", {}, lim), h("td", {}, fql),
           h("td", {}, h("div", { class: "row" },
-            h("button", { class: "btn ghost small", onclick: async () => { await api("/api/admin/users/" + x.id, { method: "PUT", body: { monthly_limit_usd: lim.value === "" ? -1 : +lim.value } }); toast("Лимит сохранён"); } }, "Сохранить"),
+            h("button", { class: "btn ghost small", onclick: async () => { await api("/api/admin/users/" + x.id, { method: "PUT", body: { monthly_limit_usd: lim.value === "" ? -1 : +lim.value, fleet_quota: fql.value === "" ? -1 : +fql.value } }); toast("Лимиты сохранены"); } }, "Сохранить"),
+            h("button", { class: "btn ghost small", onclick: () => renameUser(x) }, "Сменить логин"),
             h("button", { class: "btn ghost small", onclick: () => resetPw(x) }, "Новый пароль"),
             x.id !== S.user.id ? h("button", { class: "btn ghost small", onclick: async () => { await api("/api/admin/users/" + x.id, { method: "PUT", body: { disabled: !x.disabled } }); viewAdmin(); } }, x.disabled ? "Разблокировать" : "Заблокировать") : null))); })));
   const usage = await api("/api/admin/usage");

@@ -108,6 +108,21 @@ CREATE TABLE IF NOT EXISTS ais_track (
   mmsi INTEGER NOT NULL, ts REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, sog REAL
 );
 CREATE INDEX IF NOT EXISTS ais_track_m ON ais_track(mmsi, ts);
+CREATE TABLE IF NOT EXISTS fleet (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  mmsi INTEGER, imo INTEGER, name TEXT,
+  interval_h INTEGER NOT NULL DEFAULT 6,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS fleet_u ON fleet(user_id);
+CREATE TABLE IF NOT EXISTS vf_pos (
+  mmsi INTEGER PRIMARY KEY, imo INTEGER, name TEXT, shiptype INTEGER, lat REAL, lon REAL, sog REAL, cog REAL,
+  draught REAL, dest TEXT, eta TEXT, ts REAL
+);
+CREATE TABLE IF NOT EXISTS vf_fetch (k TEXT PRIMARY KEY, fetched REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS vf_track (mmsi INTEGER NOT NULL, ts REAL NOT NULL, lat REAL, lon REAL, sog REAL);
+CREATE INDEX IF NOT EXISTS vf_track_m ON vf_track(mmsi, ts);
 CREATE TABLE IF NOT EXISTS kb_files (
   id INTEGER PRIMARY KEY,
   filename TEXT NOT NULL,
@@ -135,7 +150,8 @@ def init():
     conn().executescript(SCHEMA)
     for sql in ("ALTER TABLE uploads ADD COLUMN local_path TEXT",
                 "ALTER TABLE ais ADD COLUMN draught REAL", "ALTER TABLE ais ADD COLUMN eta TEXT",
-                "ALTER TABLE ais ADD COLUMN imo INTEGER", "ALTER TABLE ais ADD COLUMN src TEXT"):
+                "ALTER TABLE ais ADD COLUMN imo INTEGER", "ALTER TABLE ais ADD COLUMN src TEXT",
+                "ALTER TABLE users ADD COLUMN fleet_quota INTEGER"):
         try:
             conn().execute(sql)
         except sqlite3.OperationalError:
