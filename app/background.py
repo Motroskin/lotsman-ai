@@ -39,6 +39,133 @@ def _clean(text, limit=320):
     return (text[:limit].rsplit(" ", 1)[0] + "…") if len(text) > limit else text
 
 
+_IMG_RX = re.compile(r"""<img[^>]+src=["']([^"']+)["']""", re.I)
+_OG_RX = re.compile(r"""<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*>""", re.I)
+_CONTENT_RX = re.compile(r"""content=["']([^"']+)["']""", re.I)
+UA = "Mozilla/5.0 (compatible; LotsmanBot/1.0; +https://lotsmanai.com)"
+
+
+def _entry_image(e):
+    """Картинка из RSS: media:content, media:thumbnail, enclosure, затем первая <img> в тексте."""
+    for key in ("media_content", "media_thumbnail"):
+        for m in e.get(key) or []:
+            u = m.get("url")
+            if u and (m.get("medium") in (None, "image") or re.search(r"\.(jpe?g|png|webp)(\?|$)", u, re.I)):
+                return u
+    for l in (e.get("enclosures") or []) + (e.get("links") or []):
+        if (l.get("type") or "").startswith("image/") and l.get("href"):
+            return l["href"]
+    for txt in [c.get("value") for c in e.get("content") or []] + [e.get("summary")]:
+        m = _IMG_RX.search(txt or "")
+        if m and not re.search(r"(pixel|spacer|feedburner|gravatar|emoji|1x1)", m.group(1), re.I):
+            return html.unescape(m.group(1))
+    return None
+
+
+def _public_url(u):
+    """Только http(s) на публичные адреса — защита от обращений во внутреннюю сеть."""
+    import ipaddress
+    import socket
+    import urllib.parse
+    try:
+        p = urllib.parse.urlsplit(u)
+        if p.scheme not in ("http", "https") or not p.hostname:
+            return False
+        for info in socket.getaddrinfo(p.hostname, p.port or (443 if p.scheme == "https" else 80)):
+            if not ipaddress.ip_address(info[4][0]).is_global:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _get(url, limit, timeout=10, accept="*/*"):
+    import urllib.request
+
+    class Safe(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            if not _public_url(newurl):
+                return None
+            return super().redirect_request(req, fp, code, msg, hdrs, newurl)
+    if not _public_url(url):
+        raise ValueError("адрес не разрешён")
+    op = urllib.request.build_opener(Safe)
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+    with op.open(req, timeout=timeout) as r:
+        data = r.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("слишком большой файл")
+        return data, r.headers.get("Content-Type", ""), r.geturl()
+
+
+def _og_image(link):
+    import urllib.parse
+    try:
+        data, ct, final = _get(link, 1_500_000, accept="text/html")
+    except Exception:
+        return ""
+    head = data[:600_000].decode("utf-8", "ignore")
+    for tag in _OG_RX.findall(head):
+        m = _CONTENT_RX.search(tag)
+        if m:
+            return urllib.parse.urljoin(final, html.unescape(m.group(1)))
+    return ""
+
+
+def news_img_dir():
+    d = os.path.join(db.DATA_DIR, "newsimg")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def news_image_file(nid):
+    """Скачивает картинку новости, ужимает до 960 px в WebP и кэширует. None — картинки нет."""
+    d = news_img_dir()
+    path, miss = os.path.join(d, f"{nid}.webp"), os.path.join(d, f"{nid}.none")
+    if os.path.exists(path):
+        return path
+    if os.path.exists(miss):
+        return None
+    row = db.q("SELECT image FROM news WHERE id=?", (nid,))
+    url = row[0]["image"] if row else None
+    if not url:
+        return None
+    try:
+        import io
+        from PIL import Image
+        data, ct, _ = _get(url, 12_000_000, timeout=15, accept="image/*")
+        im = Image.open(io.BytesIO(data))
+        im.draft("RGB", (1920, 1920))
+        im = im.convert("RGB")
+        if im.width < 240 or im.height < 120:
+            raise ValueError("слишком маленькая")
+        im.thumbnail((960, 960))
+        tmp = path + ".tmp"
+        im.save(tmp, "WEBP", quality=78, method=4)
+        os.replace(tmp, path)
+        return path
+    except Exception:
+        open(miss, "w").close()
+        return None
+
+
+def news_images_once(limit=60):
+    """Для свежих новостей без картинки в RSS берём og:image со страницы и прогреваем кэш."""
+    for r in db.q("SELECT id,link FROM news WHERE image IS NULL AND published>? ORDER BY published DESC LIMIT ?",
+                  (time.time() - 10 * 86400, limit)):
+        db.run("UPDATE news SET image=? WHERE id=?", (_og_image(r["link"]), r["id"]))
+    for r in db.q("SELECT id FROM news WHERE image<>'' ORDER BY published DESC LIMIT ?", (limit * 2,)):
+        news_image_file(r["id"])
+    keep = {f"{r['id']}" for r in db.q("SELECT id FROM news")}
+    d = news_img_dir()
+    for f in os.listdir(d):
+        if f.split(".")[0] not in keep:
+            try:
+                os.remove(os.path.join(d, f))
+            except OSError:
+                pass
+
+
 def fetch_news_once():
     import feedparser
     added = 0
@@ -56,8 +183,11 @@ def fetch_news_once():
             t = e.get("published_parsed") or e.get("updated_parsed")
             pub = calendar.timegm(t) if t else time.time()
             try:
-                db.run("INSERT OR IGNORE INTO news(guid,source,title,link,summary,published,fetched) VALUES(?,?,?,?,?,?,?)",
-                       (guid[:500], name, title, link[:1000], _clean(e.get("summary")), pub, time.time()))
+                img = _entry_image(e)
+                db.run("INSERT OR IGNORE INTO news(guid,source,title,link,summary,published,fetched,image) VALUES(?,?,?,?,?,?,?,?)",
+                       (guid[:500], name, title, link[:1000], _clean(e.get("summary")), pub, time.time(), img and img[:1000]))
+                if img:
+                    db.run("UPDATE news SET image=? WHERE guid=? AND (image IS NULL OR image='')", (img[:1000], guid[:500]))
                 added += 1
             except Exception:
                 pass
@@ -72,6 +202,10 @@ def _news_loop():
             fetch_news_once()
         except Exception as e:
             print("news error:", e, flush=True)
+        try:
+            news_images_once()
+        except Exception as e:
+            print("news images error:", e, flush=True)
         time.sleep(NEWS_EVERY)
 
 

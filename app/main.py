@@ -1032,7 +1032,12 @@ TOPICS = {
 
 @app.get("/api/news")
 def news(q: str = "", topic: str = "", source: str = "", u=Depends(current_user)):
-    rows = db.q("SELECT id,source,title,link,summary,published FROM news ORDER BY published DESC LIMIT 600")
+    rows = db.q("SELECT id,source,title,link,summary,published,image FROM news ORDER BY published DESC LIMIT 600")
+    rxs = {k: re.compile(v, re.I) for k, v in TOPICS.items()}
+    for r in rows:
+        text = r["title"] + " " + (r["summary"] or "")
+        r["topic"] = next((k for k, rx in rxs.items() if rx.search(text)), "")
+        r["img"] = bool(r.pop("image"))
     if source:
         rows = [r for r in rows if r["source"] == source]
     if topic in TOPICS:
@@ -1043,6 +1048,14 @@ def news(q: str = "", topic: str = "", source: str = "", u=Depends(current_user)
         rows = [r for r in rows if all(w in (r["title"] + " " + (r["summary"] or "")).lower() for w in words)]
     sources = sorted({r["source"] for r in db.q("SELECT DISTINCT source FROM news")})
     return {"items": rows[:150], "sources": sources, "last_fetch": db.get_setting("news_last_fetch")}
+
+
+@app.get("/api/news/img/{nid}")
+def news_img(nid: int, u=Depends(current_user)):
+    path = background.news_image_file(nid)
+    if not path:
+        raise HTTPException(404, "Картинки нет")
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, max-age=604800"})
 
 
 @app.post("/api/news/digest")

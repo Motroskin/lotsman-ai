@@ -156,7 +156,8 @@ def init():
                 "ALTER TABLE ais ADD COLUMN draught REAL", "ALTER TABLE ais ADD COLUMN eta TEXT",
                 "ALTER TABLE ais ADD COLUMN imo INTEGER", "ALTER TABLE ais ADD COLUMN src TEXT",
                 "ALTER TABLE users ADD COLUMN fleet_quota INTEGER",
-                "ALTER TABLE conversations ADD COLUMN mode TEXT NOT NULL DEFAULT 'main'"):
+                "ALTER TABLE conversations ADD COLUMN mode TEXT NOT NULL DEFAULT 'main'",
+                "ALTER TABLE news ADD COLUMN image TEXT"):
         try:
             conn().execute(sql)
         except sqlite3.OperationalError:

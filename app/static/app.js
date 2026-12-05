@@ -1003,30 +1003,57 @@ async function viewRegs(sel) {
 
 /* ---------- новости ---------- */
 const TOPICS = [["", "Все"], ["lng", "СПГ"], ["tankers", "Танкеры"], ["containers", "Контейнеры"], ["dry", "Сухогрузы"], ["ports", "Порты"], ["arctic", "Арктика"], ["regulation", "Регулирование"]];
+const TOPIC_NAME = Object.fromEntries(TOPICS.filter(t => t[0]));
+// Картинка новости: своя (через кэш сервера) или обложка в цвете темы, если картинки нет или она не загрузилась
+function newsCover(n, cls) {
+  const cover = () => h("div", { class: `ncover t-${n.topic || "none"} ${cls}`, "aria-hidden": "true" },
+    h("span", { class: "ncover-word" }, TOPIC_NAME[n.topic] || "Судоходство"), h("span", { class: "ncover-src" }, n.source));
+  if (!n.img) return cover();
+  const box = h("div", { class: `nimg ${cls}` });
+  const img = h("img", { src: "/api/news/img/" + n.id, alt: "", loading: "lazy", decoding: "async", onerror: () => box.replaceWith(cover()), onload: () => box.classList.add("ready") });
+  box.append(img);
+  return box;
+}
+function newsTag(n) { return n.topic ? h("span", { class: "ntag t-" + n.topic }, TOPIC_NAME[n.topic]) : null; }
+function newsMeta(n) { return h("div", { class: "nmeta" }, h("b", {}, n.source), h("time", {}, fmtWhen(n.published))); }
+const newsLink = (n, cls, ...kids) => h("a", { class: cls, href: n.link, target: "_blank", rel: "noopener noreferrer" }, ...kids);
+
 async function viewNews() {
   const st = { topic: "", source: "", q: "" };
-  const list = h("div", { class: "newslist" });
+  const list = h("div", { class: "nfeed" });
   const digestBox = h("div");
   const srcSel = h("select", { class: "inp", style: "width:auto", "aria-label": "Источник", onchange: e => { st.source = e.target.value; load(); } }, h("option", { value: "" }, "Все издания"));
-  const q = h("input", { class: "inp", style: "max-width:260px", placeholder: "Поиск по заголовкам", onkeydown: e => { if (e.key === "Enter") { st.q = q.value; load(); } } });
-  const chips = TOPICS.map(([k, l]) => h("button", { class: k === "" ? "on" : "", onclick: () => { st.topic = k; chips.forEach((c, i) => c.classList.toggle("on", TOPICS[i][0] === k)); load(); } }, l));
-  const dbtn = h("button", { class: "btn ghost", onclick: async () => {
+  const q = h("input", { class: "inp nsearch", type: "search", placeholder: "Поиск по заголовкам", "aria-label": "Поиск по заголовкам", onkeydown: e => { if (e.key === "Enter") { st.q = q.value; load(); } } });
+  const chips = TOPICS.map(([k, l]) => h("button", { class: (k === "" ? "on " : "") + "t-" + (k || "all"), onclick: () => { st.topic = k; chips.forEach((c, i) => c.classList.toggle("on", TOPICS[i][0] === k)); load(); } }, h("i", {}), l));
+  const dbtn = h("button", { class: "btn", onclick: async () => {
     dbtn.disabled = true; digestBox.replaceChildren(h("div", { class: "digest" }, h("p", {}, "Собираю сводку…")));
-    try { const d = await api("/api/news/digest", { method: "POST" }); digestBox.replaceChildren(h("div", { class: "digest" }, h("h3", {}, "Сводка дня"), h("div", { class: "bubble", html: md(d.text) }), h("p", { class: "note", style: "color:#8ea7bf;margin:10px 0 0" }, `По ${d.count} заголовкам за последние сутки. Сводку пишет ИИ — проверяйте важное по первоисточнику.`))); refreshMe(); }
+    try { const d = await api("/api/news/digest", { method: "POST" }); digestBox.replaceChildren(h("div", { class: "digest" }, h("div", { class: "digest-k" }, "Сводка дня ", h("span", {}, new Date().toLocaleDateString("ru-RU", { day: "numeric", month: "long" }))), h("div", { class: "bubble", html: md(d.text) }), h("p", { class: "digest-n" }, `По ${d.count} заголовкам за последние сутки. Сводку пишет ИИ — важное проверяйте по первоисточнику.`))); refreshMe(); }
     catch (e) { digestBox.replaceChildren(h("p", { class: "err" }, e.message)); }
     dbtn.disabled = false;
-  } }, "Сводка дня");
-  pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Новости отрасли"),
-    h("p", {}, "Ведущие морские и энергетические издания в одной ленте. Обновляется каждые 30 минут.")), dbtn),
-    digestBox, h("div", { class: "newsbar" }, h("div", { class: "utabs", role: "tablist" }, ...chips), h("div", { class: "filters" }, srcSel, q)), list);
+  } }, "Сводка дня от ИИ");
+  const stamp = h("span", {});
+  $main.replaceChildren(h("div", { class: "npage" },
+    h("header", { class: "nhead" }, h("div", { class: "nhead-in" },
+      h("div", {}, h("h2", {}, "Новости отрасли"), h("p", {}, "Морские и энергетические издания в одной ленте. ", stamp)), dbtn)),
+    h("div", { class: "nbar" }, h("div", { class: "nbar-in" }, h("div", { class: "nchips", role: "toolbar", "aria-label": "Темы" }, ...chips), h("div", { class: "nfilters" }, srcSel, q))),
+    h("div", { class: "nwrap" }, digestBox, list)));
   async function load() {
-    list.replaceChildren(h("p", { class: "note" }, "Загружаю…"));
+    list.replaceChildren(h("div", { class: "nskel" }, ...Array.from({ length: 6 }, () => h("div", {}))));
     try {
       const d = await api(`/api/news?topic=${st.topic}&source=${encodeURIComponent(st.source)}&q=${encodeURIComponent(st.q)}`);
       if (srcSel.options.length === 1) d.sources.forEach(s => srcSel.append(h("option", { value: s }, s)));
-      list.replaceChildren(...(d.items.length ? d.items.map(n => h("article", { class: "news" }, h("time", {}, fmtWhen(n.published)),
-        h("div", {}, h("a", { class: "title", href: n.link, target: "_blank", rel: "noopener noreferrer" }, n.title), n.summary ? h("p", {}, n.summary) : null, h("div", { class: "src" }, n.source))))
-        : [h("p", { class: "note" }, d.last_fetch ? "По этому фильтру ничего нет." : "Лента собирается — загляните через пару минут.")]));
+      stamp.textContent = d.last_fetch ? "Обновлено " + fmtWhen(d.last_fetch) + "." : "Обновляется каждые 30 минут.";
+      const items = d.items;
+      if (!items.length) return list.replaceChildren(h("div", { class: "nempty" }, h("b", {}, d.last_fetch ? "По этому фильтру новостей нет" : "Лента собирается"),
+        h("p", {}, d.last_fetch ? "Попробуйте другую тему или уберите поиск." : "Первые новости появятся через пару минут.")));
+      // главная — первая новость с картинкой среди свежих, рядом — следующие четыре
+      const li = Math.max(0, items.slice(0, 6).findIndex(n => n.img));
+      const lead = items[li], rest = items.filter((_, i) => i !== li), side = rest.slice(0, 4), feed = rest.slice(4);
+      const top = h("section", { class: "ntop" },
+        newsLink(lead, "nlead", newsCover(lead, "r-lead"), h("div", { class: "nlead-txt" }, newsTag(lead), h("h3", {}, lead.title), lead.summary ? h("p", {}, lead.summary) : null, newsMeta(lead))),
+        h("div", { class: "nside" }, ...side.map(n => newsLink(n, "nrow", h("div", {}, newsTag(n), h("h4", {}, n.title), newsMeta(n)), newsCover(n, "r-thumb")))));
+      list.replaceChildren(top, feed.length ? h("h3", { class: "nday" }, "Лента") : "",
+        h("div", { class: "ngrid" }, ...feed.map(n => newsLink(n, "ncard", newsCover(n, "r-card"), h("div", { class: "ncard-txt" }, newsTag(n), h("h4", {}, n.title), n.summary ? h("p", {}, n.summary) : null, newsMeta(n))))));
     } catch (e) { list.replaceChildren(h("p", { class: "err" }, e.message)); }
   }
   load();
