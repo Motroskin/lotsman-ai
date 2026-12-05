@@ -123,6 +123,10 @@ CREATE TABLE IF NOT EXISTS vf_pos (
 CREATE TABLE IF NOT EXISTS vf_fetch (k TEXT PRIMARY KEY, fetched REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS vf_track (mmsi INTEGER NOT NULL, ts REAL NOT NULL, lat REAL, lon REAL, sog REAL);
 CREATE INDEX IF NOT EXISTS vf_track_m ON vf_track(mmsi, ts);
+CREATE TABLE IF NOT EXISTS regs (
+  id INTEGER PRIMARY KEY, cat TEXT NOT NULL, title TEXT NOT NULL, issuer TEXT, ref TEXT, url TEXT,
+  tags TEXT, summary TEXT, created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kb_files (
   id INTEGER PRIMARY KEY,
   filename TEXT NOT NULL,
@@ -151,7 +155,8 @@ def init():
     for sql in ("ALTER TABLE uploads ADD COLUMN local_path TEXT",
                 "ALTER TABLE ais ADD COLUMN draught REAL", "ALTER TABLE ais ADD COLUMN eta TEXT",
                 "ALTER TABLE ais ADD COLUMN imo INTEGER", "ALTER TABLE ais ADD COLUMN src TEXT",
-                "ALTER TABLE users ADD COLUMN fleet_quota INTEGER"):
+                "ALTER TABLE users ADD COLUMN fleet_quota INTEGER",
+                "ALTER TABLE conversations ADD COLUMN mode TEXT NOT NULL DEFAULT 'main'"):
         try:
             conn().execute(sql)
         except sqlite3.OperationalError:

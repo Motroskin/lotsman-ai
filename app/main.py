@@ -193,9 +193,131 @@ def me(u=Depends(current_user)):
 # ---------- диалоги ----------
 
 @app.get("/api/conversations")
-def conversations(u=Depends(current_user)):
-    return db.q("SELECT id,title,model,updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 200",
-                (u["id"],))
+def conversations(mode: str = "main", u=Depends(current_user)):
+    return db.q("SELECT id,title,model,updated_at FROM conversations WHERE user_id=? AND mode=? ORDER BY updated_at DESC LIMIT 200",
+                (u["id"], "legal" if mode == "legal" else "main"))
+
+
+# ---------- регламенты ----------
+
+REGS_DIR = Path(__file__).parent / "regs"
+REG_CATS = {"intl": "Международные конвенции", "ru": "Россия: законы и порты", "sanctions": "Санкции",
+            "cp": "Чартеры (TCP / VCP)", "ports": "Порты мира", "ops": "Эксплуатация судов"}
+
+
+def _templates():
+    out = []
+    for f in sorted((REGS_DIR / "templates").glob("*.md")):
+        raw = f.read_text(encoding="utf-8")
+        meta, body = {}, raw
+        m = re.match(r"^---\n(.*?)\n---\n(.*)$", raw, re.S)
+        if m:
+            body = m.group(2)
+            for line in m.group(1).splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    meta[k.strip()] = v.strip()
+        out.append({"id": f.stem, "title": meta.get("title", f.stem), "audience": meta.get("audience", "legal"),
+                    "lang": meta.get("lang", "ru"), "desc": meta.get("desc", ""), "body": body.strip()})
+    return out
+
+
+@app.get("/api/regs")
+def regs(u=Depends(current_user)):
+    cat = json.loads((REGS_DIR / "catalog.json").read_text(encoding="utf-8"))
+    for r in db.q("SELECT * FROM regs ORDER BY id"):
+        cat.append({"id": f"c{r['id']}", "cat": r["cat"], "title": r["title"], "issuer": r["issuer"], "ref": r["ref"],
+                    "url": r["url"], "tags": [t.strip() for t in (r["tags"] or "").split(",") if t.strip()],
+                    "summary": r["summary"], "custom": True})
+    return {"cats": REG_CATS, "items": cat, "checked": "05.12.2026",
+            "templates": [{k: t[k] for k in ("id", "title", "audience", "lang", "desc")} for t in _templates()]}
+
+
+@app.get("/api/regs/template/{tid}")
+def reg_template(tid: str, u=Depends(current_user)):
+    t = next((t for t in _templates() if t["id"] == tid), None)
+    if not t:
+        raise HTTPException(404)
+    return t
+
+
+@app.get("/api/regs/template/{tid}/docx")
+def reg_template_docx(tid: str, u=Depends(current_user)):
+    t = next((t for t in _templates() if t["id"] == tid), None)
+    if not t:
+        raise HTTPException(404)
+    from docx import Document
+    from docx.shared import Pt
+    doc = Document()
+    st = doc.styles["Normal"]
+    st.font.name, st.font.size = "Calibri", Pt(11)
+
+    def runs(par, text):
+        for i, part in enumerate(re.split(r"\*\*", text)):
+            if part:
+                par.add_run(part).bold = i % 2 == 1
+
+    lines, i = t["body"].splitlines(), 0
+    while i < len(lines):
+        ln = lines[i].rstrip()
+        if ln.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|$", lines[i + 1].strip()):
+            rows = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                if not re.match(r"^\|[\s:|-]+\|$", lines[i].strip()):
+                    rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
+                i += 1
+            tb = doc.add_table(rows=len(rows), cols=max(len(r) for r in rows))
+            tb.style = "Table Grid"
+            for ri, r in enumerate(rows):
+                for ci, c in enumerate(r):
+                    runs(tb.cell(ri, ci).paragraphs[0], c)
+            continue
+        if ln.startswith("# "):
+            doc.add_heading(ln[2:], level=1)
+        elif ln.startswith("> "):
+            p = doc.add_paragraph()
+            r = p.add_run(ln[2:])
+            r.italic = True
+        elif re.match(r"^\s*[-*] ", ln):
+            runs(doc.add_paragraph(style="List Bullet"), re.sub(r"^\s*[-*] ", "", ln))
+        elif re.match(r"^\d+\. ", ln):
+            runs(doc.add_paragraph(style="List Number"), re.sub(r"^\d+\. ", "", ln))
+        elif ln:
+            runs(doc.add_paragraph(), ln)
+        i += 1
+    import io
+    buf = io.BytesIO()
+    doc.save(buf)
+    from urllib.parse import quote
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(t['title'][:80])}.docx"})
+
+
+class RegIn(BaseModel):
+    cat: str = Field(max_length=20)
+    title: str = Field(min_length=3, max_length=300)
+    issuer: str | None = Field(default=None, max_length=200)
+    ref: str | None = Field(default=None, max_length=200)
+    url: str | None = Field(default=None, max_length=600)
+    tags: str | None = Field(default=None, max_length=300)
+    summary: str | None = Field(default=None, max_length=4000)
+
+
+@app.post("/api/admin/regs")
+def reg_add(b: RegIn, u=Depends(admin_user)):
+    if b.cat not in REG_CATS:
+        raise HTTPException(400, "Неизвестный раздел")
+    if b.url and not b.url.startswith(("https://", "http://")):
+        raise HTTPException(400, "Ссылка должна начинаться с https://")
+    rid = db.run("INSERT INTO regs(cat,title,issuer,ref,url,tags,summary,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                 (b.cat, b.title.strip(), b.issuer, b.ref, b.url, b.tags, b.summary, db.now()))
+    return {"ok": True, "id": rid}
+
+
+@app.delete("/api/admin/regs/{rid}")
+def reg_del(rid: int, u=Depends(admin_user)):
+    db.run("DELETE FROM regs WHERE id=?", (rid,))
+    return {"ok": True}
 
 
 def own_conv(cid, u):
@@ -284,6 +406,7 @@ class ChatIn(BaseModel):
     tools: dict = {}
     attachments: list[int] = []
     open_tool_id: int | None = None
+    mode: str = "main"
 
 
 def sse(obj):
@@ -295,8 +418,8 @@ def chat(body: ChatIn, u=Depends(current_user)):
     if body.conv_id:
         conv = own_conv(body.conv_id, u)
     else:
-        cid = db.run("INSERT INTO conversations(user_id,title,model,created_at,updated_at) VALUES(?,?,?,?,?)",
-                     (u["id"], ai.title_for(body.text), body.model, db.now(), db.now()))
+        cid = db.run("INSERT INTO conversations(user_id,title,model,mode,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                     (u["id"], ai.title_for(body.text), body.model, "legal" if body.mode == "legal" else "main", db.now(), db.now()))
         conv = own_conv(cid, u)
     atts = []
     for aid in body.attachments[:10]:
@@ -315,7 +438,8 @@ def chat(body: ChatIn, u=Depends(current_user)):
         yield sse({"t": "conv", "id": conv["id"], "title": conv["title"]})
         text, err = "", None
         try:
-            for ev in ai.chat_stream(u, conv, body.text, body.model, body.effort, body.tools or {}, atts, open_tool):
+            for ev in ai.chat_stream(u, conv, body.text, body.model, body.effort, body.tools or {}, atts, open_tool,
+                                     mode=conv.get("mode") or "main"):
                 if ev["t"] == "final":
                     meta = {k: ev[k] for k in ("sources", "files", "cost", "model", "tools", "images", "lfiles")}
                     db.run("INSERT INTO messages(conv_id,role,content,meta,created_at) VALUES(?,?,?,?,?)",

@@ -8,3 +8,4 @@ searoute>=1.6
 feedparser>=6.0
 websockets>=13
 pyais>=2.8
+python-docx>=1.1

@@ -256,7 +256,7 @@ async function routesMap(el, center, zoom, animate = true) {
 function drawHeroMap() { dropBgMaps(); const el = document.getElementById("heromap"); if (el) routesMap(el, [28, 30], window.innerWidth > 900 ? 2.7 : 1.6); }
 
 /* ---------- каркас ---------- */
-const NAV = [["home", "Главная"], ["chat", "Ассистент"], ["tools", "Проекты"], ["map", "Карта"], ["news", "Новости"], ["knowledge", "Знания"]];
+const NAV = [["home", "Главная"], ["chat", "Ассистент"], ["tools", "Проекты"], ["map", "Карта"], ["regs", "Регламенты"], ["news", "Новости"], ["knowledge", "Знания"]];
 let $main, $nav, $meter;
 function renderShell() {
   dropBgMaps();
@@ -295,6 +295,7 @@ function route() {
   if (v === "tools") return viewTools(parts[1]);
   if (v === "map") return viewMap();
   if (v === "news") return viewNews();
+  if (v === "regs") return viewRegs(parts[1] ? decodeURIComponent(parts[1]) : null);
   if (v === "knowledge") return viewKnowledge(parts[1] || "kb", parts[2] ? +parts[2] : null);
   if (v === "account") return viewAccount();
   if (v === "admin" && S.user.role === "admin") return viewAdmin();
@@ -882,6 +883,124 @@ async function viewMap() {
   loadAis();
 }
 
+/* ---------- регламенты: каталог, образцы и юрист ---------- */
+let REGS = null;
+const LG = { convId: null, busy: false, atts: [] };
+async function viewRegs(sel) {
+  if (!REGS) { try { REGS = await api("/api/regs"); } catch (e) { return pageWrap(h("p", { class: "err" }, e.message)); } }
+  const R = REGS, q = { text: "" };
+  const list = h("div", { class: "rg-list" }), reader = h("article", { class: "rg-reader" });
+  const search = h("input", { class: "rg-search", type: "search", placeholder: "Найти: СМП, NOR, демерредж, Сабетта…", "aria-label": "Поиск по регламентам",
+    oninput: e => { q.text = e.target.value.toLowerCase(); paintList(); } });
+  const hit = x => !q.text || (x.title + " " + (x.summary || x.desc || "") + " " + (x.tags || []).join(" ") + " " + (x.ref || "")).toLowerCase().includes(q.text);
+  function paintList() {
+    const blocks = [];
+    for (const [k, name] of Object.entries(R.cats)) {
+      const items = R.items.filter(x => x.cat === k && hit(x));
+      if (!items.length) continue;
+      blocks.push(h("div", { class: "rg-group" }, name, h("span", {}, items.length)),
+        ...items.map(x => h("a", { class: "rg-item" + (sel === x.id ? " on" : ""), href: "#/regs/" + x.id }, h("b", {}, x.title), h("small", {}, [x.issuer, x.ref].filter(Boolean).join(" · ")))));
+    }
+    for (const [aud, name] of [["legal", "Образцы: юристам"], ["commercial", "Образцы: коммерции"]]) {
+      const items = R.templates.filter(t => t.audience === aud && hit(t));
+      if (!items.length) continue;
+      blocks.push(h("div", { class: "rg-group" }, name, h("span", {}, items.length)),
+        ...items.map(t => h("a", { class: "rg-item tpl" + (sel === "t:" + t.id ? " on" : ""), href: "#/regs/t:" + t.id }, h("b", {}, t.title), h("small", {}, t.lang === "en" ? "Английский" : "Русский"))));
+    }
+    list.replaceChildren(...(blocks.length ? blocks : [h("p", { class: "note", style: "padding:0 14px" }, "Ничего не нашлось.")]));
+  }
+  async function paintReader() {
+    if (sel && sel.startsWith("t:")) {
+      const tid = sel.slice(2);
+      let t; try { t = await api("/api/regs/template/" + tid); } catch (e) { reader.replaceChildren(h("p", { class: "err" }, e.message)); return; }
+      reader.replaceChildren(
+        h("div", { class: "rg-kicker" }, t.audience === "legal" ? "Образец для юристов" : "Образец для коммерции", " · ", t.lang === "en" ? "на английском" : "на русском"),
+        h("h1", {}, t.title), h("p", { class: "rg-lead" }, t.desc),
+        h("div", { class: "row rg-actions" },
+          h("a", { class: "btn", href: `/api/regs/template/${tid}/docx` }, icon("dl"), "Скачать .docx"),
+          h("button", { class: "btn ghost", onclick: async () => { try { await navigator.clipboard.writeText(t.body); toast("Текст скопирован"); } catch (_) { toast("Буфер недоступен — скачайте .docx", true); } } }, "Скопировать текст"),
+          h("button", { class: "btn ghost", onclick: () => legalAsk(`Помоги заполнить образец «${t.title}». Задай вопросы по недостающим данным, затем выдай готовый текст.`) }, "Заполнить с юристом")),
+        h("div", { class: "rg-doc bubble", html: md(t.body) }),
+        h("p", { class: "rg-foot" }, "Образец составлен для платформы «Лоцман» и не является юридической консультацией. Сверьте с условиями вашего договора."));
+      return;
+    }
+    const x = sel && R.items.find(i => i.id === sel);
+    if (!x) {
+      const count = k => R.items.filter(i => i.cat === k).length;
+      reader.replaceChildren(
+        h("div", { class: "rg-kicker" }, "Проверено ", R.checked),
+        h("h1", {}, "Регламенты"),
+        h("p", { class: "rg-lead" }, "Конвенции, российские законы и правила портов, санкционные режимы, стандартные формы чартеров и образцы документов — в одном месте. Рядом — юрист: разберёт документ, проверит актуальную редакцию по официальным источникам и поможет составить письмо."),
+        h("div", { class: "rg-cats" }, ...Object.entries(R.cats).filter(([k]) => count(k)).map(([k, n]) => h("button", { onclick: () => { const f = R.items.find(i => i.cat === k); go("#/regs/" + f.id); } }, h("b", {}, count(k)), n)),
+          h("button", { onclick: () => go("#/regs/t:" + R.templates[0].id) }, h("b", {}, R.templates.length), "Образцы документов")),
+        h("div", { class: "rg-note" }, h("b", {}, "Почему здесь ссылки, а не полные тексты конвенций и форм BIMCO. "),
+          "Тексты конвенций IMO и стандартных форм BIMCO охраняются авторским правом, их распространяют сами правообладатели. Мы даём ссылку на официальный источник и разбор по сути. Свой экземпляр чартера можно приложить в чате юриста — он разберёт именно ваш текст."));
+      return;
+    }
+    reader.replaceChildren(
+      h("div", { class: "rg-kicker" }, R.cats[x.cat] || ""),
+      h("h1", {}, x.title),
+      h("p", { class: "rg-meta" }, [x.issuer, x.ref].filter(Boolean).join(" · ")),
+      (x.tags || []).length ? h("div", { class: "rg-tags" }, ...x.tags.map(t => h("span", {}, t))) : null,
+      h("p", { class: "rg-summary" }, x.summary || ""),
+      h("div", { class: "row rg-actions" },
+        x.url ? h("a", { class: "btn", href: x.url, target: "_blank", rel: "noopener noreferrer" }, icon("ext"), "Первоисточник") : h("span", { class: "note" }, "Ссылка на официальный текст не указана — юрист найдёт актуальную редакцию."),
+        h("button", { class: "btn ghost", onclick: () => legalAsk(`Разбери документ «${x.title}» (${[x.issuer, x.ref].filter(Boolean).join(", ")}): действующая редакция, ключевые требования для морской логистики и на что обратить внимание. Дай ссылки на официальные источники.`) }, "Разобрать с юристом")),
+      h("p", { class: "rg-foot" }, `Каталог проверен ${R.checked}. Редакции и санкционные режимы меняются — перед решением сверяйте с первоисточником.`));
+  }
+  // --- чат юриста ---
+  const msgs = h("div", { class: "lg-msgs" }), atts = h("div", { class: "atts" });
+  const input = h("textarea", { placeholder: "Вопрос юристу: «С какого момента считается сталийное время, если NOR подали до свободной практики?»", "aria-label": "Вопрос юристу",
+    oninput: autoGrow, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); legalSend(); } } });
+  const sendB = h("button", { class: "send", "aria-label": "Отправить", onclick: () => legalSend() }, icon("send"));
+  const fileInp = h("input", { type: "file", multiple: true, style: "display:none", accept: ".pdf,.docx,.txt,.md,.png,.jpg,.jpeg", onchange: async e => {
+    for (const f of e.target.files) { const pill = h("span", { class: "att" }, "Загружаю " + f.name); atts.append(pill); const fd = new FormData(); fd.append("file", f);
+      try { const r = await api("/api/upload", { method: "POST", body: fd }); LG.atts.push(r); pill.textContent = r.filename; } catch (x) { pill.remove(); toast(x.message, true); } } } });
+  const convSel = h("select", { class: "lg-conv", "aria-label": "Диалоги с юристом", onchange: e => { LG.convId = e.target.value ? +e.target.value : null; loadConv(); } });
+  async function loadConvs() {
+    let rows = []; try { rows = await api("/api/conversations?mode=legal"); } catch (_) {}
+    convSel.replaceChildren(h("option", { value: "" }, "Новый вопрос"), ...rows.map(c => h("option", { value: c.id, selected: c.id === LG.convId }, c.title)));
+  }
+  async function loadConv() {
+    msgs.replaceChildren();
+    if (!LG.convId) { msgs.append(h("div", { class: "lg-hello" }, h("b", {}, "Юрист Лоцмана"),
+      h("p", {}, "Разберу норму, оговорку чартера или санкционный режим, проверю действующую редакцию по официальным источникам и помогу составить письмо. Можно приложить договор в PDF или DOCX."),
+      h("p", { class: "lg-disc" }, "Не заменяет консультацию юриста по конкретному делу."))); return; }
+    try { const c = await api("/api/conversations/" + LG.convId); c.messages.forEach(m => msgs.append(renderMsg(m.role, m.content, m.meta))); msgs.scrollTop = msgs.scrollHeight; } catch (e) { toast(e.message, true); }
+  }
+  async function legalSend(prefill) {
+    const text = (prefill || input.value).trim();
+    if (!text || LG.busy) return;
+    if (!S.me.ai_ready) return toast("ИИ ещё не подключён администратором", true);
+    LG.busy = true; sendB.disabled = true; msgs.querySelector(".lg-hello")?.remove();
+    msgs.append(renderMsg("user", text, { files: LG.atts.map(a => a.filename) })); input.value = ""; autoGrow.call(input);
+    const ids = LG.atts.map(a => a.id); LG.atts = []; atts.replaceChildren();
+    const bubble = h("div", { class: "bubble" }), status = h("div", { class: "status" }, h("span", { class: "dot" }), h("span", {}, "Изучаю…"));
+    const wrap = h("div", { class: "msg assistant" }, bubble, status); msgs.append(wrap); msgs.scrollTop = msgs.scrollHeight;
+    let acc = "", raf = 0; const paint = () => { raf = 0; bubble.innerHTML = md(acc); msgs.scrollTop = msgs.scrollHeight; };
+    try {
+      await sse("/api/chat", { mode: "legal", conv_id: LG.convId, text, model: S.model, effort: "medium", tools: { web: true, kb: true }, attachments: ids }, ev => {
+        if (ev.t === "conv" && !LG.convId) { LG.convId = ev.id; loadConvs(); }
+        else if (ev.t === "delta") { acc += ev.v; status.lastChild.textContent = "Пишу…"; if (!raf) raf = requestAnimationFrame(paint); }
+        else if (ev.t === "status") status.lastChild.textContent = ev.v;
+        else if (ev.t === "done") { status.remove(); paint(); decorate(wrap, ev); if (ev.budget) { S.me.budget = ev.budget; paintMeter(); } }
+        else if (ev.t === "error") { status.remove(); bubble.append(h("div", { class: "err" }, ev.v)); }
+      });
+    } catch (e) { status.remove(); bubble.append(h("div", { class: "err" }, e.message)); }
+    if (status.isConnected) status.remove();
+    LG.busy = false; sendB.disabled = false;
+  }
+  window.legalAsk = t => { LG.convId = null; convSel.value = ""; msgs.replaceChildren(); legalSend(t); };
+  const chat = h("aside", { class: "lg" },
+    h("div", { class: "lg-head" }, h("span", { class: "lg-title" }, "Юрист"), convSel),
+    msgs,
+    h("div", { class: "lg-compose" }, atts, input, h("div", { class: "row", style: "flex-wrap:nowrap" },
+      h("button", { class: "iconbtn", title: "Приложить договор или письмо", "aria-label": "Приложить файл", onclick: () => fileInp.click() }, icon("clip")), fileInp,
+      h("span", { class: "note", style: "font-size:12.5px" }, "Проверяет по официальным источникам"), h("span", { style: "flex:1" }), sendB)));
+  $main.replaceChildren(h("div", { class: "rg" }, h("nav", { class: "rg-side", "aria-label": "Каталог регламентов" }, h("div", { class: "rg-top" }, h("a", { class: "rg-home", href: "#/regs" }, "Регламенты"), search), list), h("div", { class: "rg-main" }, reader), chat));
+  paintList(); paintReader(); loadConvs(); loadConv();
+}
+
 /* ---------- новости ---------- */
 const TOPICS = [["", "Все"], ["lng", "СПГ"], ["tankers", "Танкеры"], ["containers", "Контейнеры"], ["dry", "Сухогрузы"], ["ports", "Порты"], ["arctic", "Арктика"], ["regulation", "Регулирование"]];
 async function viewNews() {
@@ -1069,6 +1188,14 @@ async function viewAdmin() {
       : h("p", { class: "note" }, "Документов пока нет."));
   }
   loadKb();
+  const rf = { cat: h("select", { class: "inp" }, ...Object.entries((REGS || (REGS = await api("/api/regs"))).cats).map(([k, n]) => h("option", { value: k }, n))),
+    title: h("input", { class: "inp", placeholder: "Название документа" }), issuer: h("input", { class: "inp", placeholder: "Кто принял (IMO, Минтранс, порт…)" }),
+    ref: h("input", { class: "inp", placeholder: "Номер и дата" }), url: h("input", { class: "inp", placeholder: "https://… официальный источник" }),
+    tags: h("input", { class: "inp", placeholder: "Теги через запятую" }), summary: h("textarea", { class: "inp", rows: 3, placeholder: "Суть своими словами: что регулирует и кому важно" }) };
+  box.append(h("div", { class: "section-title" }, "Регламенты: добавить документ"),
+    h("div", { class: "sheet" }, h("div", { class: "two", style: "gap:10px" }, rf.cat, rf.title, rf.issuer, rf.ref, rf.url, rf.tags), h("div", { style: "margin-top:10px" }, rf.summary),
+      h("p", { class: "note" }, "Указывайте ссылку на официальный источник. Полные тексты, защищённые авторским правом (IMO, BIMCO), не загружайте — достаточно ссылки и пересказа. Файлы для поиска юристом загружайте в «Базу методик» выше."),
+      h("button", { class: "btn", onclick: async () => { try { await api("/api/admin/regs", { method: "POST", body: Object.fromEntries(Object.entries(rf).map(([k, el]) => [k, el.value || null])) }); REGS = null; toast("Документ добавлен в каталог"); viewAdmin(); } catch (e) { toast(e.message, true); } } }, "Добавить в каталог")));
   const users = await api("/api/admin/users");
   box.append(h("div", { class: "section-title" }, "Пользователи"),
     h("table", { class: "list" }, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Роль"), h("th", {}, "Расход за месяц"), h("th", {}, "Свой лимит, $"), h("th", {}, "Судов"), h("th", {}, "")),
