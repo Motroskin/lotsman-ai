@@ -292,7 +292,7 @@ function route() {
   dropBgMaps(); $wb = null; $list = null;
   if (v === "home") return viewHome();
   if (v === "chat") return viewAssistant(parts[1] ? +parts[1] : null);
-  if (v === "tools") return viewTools();
+  if (v === "tools") return viewTools(parts[1]);
   if (v === "map") return viewMap();
   if (v === "news") return viewNews();
   if (v === "knowledge") return viewKnowledge(parts[1] || "kb", parts[2] ? +parts[2] : null);
@@ -335,7 +335,7 @@ async function viewHome() {
   if (!S.me.ai_ready) page.querySelector(".hero .sub").textContent = S.user.role === "admin" ? "ИИ ещё не подключён: укажите ключ OpenAI в админке (меню справа вверху)." : "ИИ ещё не подключён — администратор скоро всё настроит.";
   routesMap(mapbg, [35, 40], window.innerWidth > 900 ? 2.6 : 1.5, false);
   routesMap(mapcard.firstChild, [30, 40], 0.9, false);
-  const openIn = (kind, id) => () => { S.tool = { kind, id: String(id) }; S.toolMax = false; S.drawerTab = "tools"; go("#/chat"); };
+  const openIn = (kind, id) => () => go(`#/tools/${kind}${id}`);
   api("/api/programs").then(d => {
     const mine = d.mine.slice(0, 3).map(p => h("button", { class: "pcard", onclick: openIn("u", p.id) }, h("b", {}, p.title),
       h("small", {}, (p.description || "").slice(0, 110)), h("small", { class: "when" }, "Изменён " + fmtDate(p.updated_at))));
@@ -471,9 +471,9 @@ function editMeta(p) {
   const t = h("input", { class: "inp", value: p.title }), d = h("textarea", { class: "inp", rows: 3 }, p.description || ""), sh = h("input", { type: "checkbox", checked: !!p.shared });
   modal("Свойства проекта", h("div", {}, h("label", { class: "field" }, h("span", {}, "Название"), t), h("label", { class: "field" }, h("span", {}, "Описание"), d),
     h("label", { class: "row" }, sh, "Опубликовать в библиотеке сообщества: другие смогут запускать и копировать, а Лоцман — предлагать как основу (без конфиденциальных данных)")),
-    close => [h("button", { class: "btn danger", onclick: async () => { if (!confirmDel()) return; await api("/api/programs/" + p.id, { method: "DELETE" }); close(); S.tool = null; paintTool(); loadDrawer(); } }, "Удалить"),
+    close => [h("button", { class: "btn danger", onclick: async () => { if (!confirmDel()) return; await api("/api/programs/" + p.id, { method: "DELETE" }); close(); S.tool = null; paintTool(); loadDrawer(); if (location.hash.startsWith("#/tools")) go("#/tools"); } }, "Удалить"),
       h("span", { style: "flex:1" }), h("button", { class: "btn ghost", onclick: close }, "Отмена"),
-      h("button", { class: "btn", onclick: async () => { await api("/api/programs/" + p.id, { method: "PUT", body: { title: t.value, description: d.value, shared: sh.checked } }); close(); paintTool(); loadDrawer(); } }, "Сохранить")]);
+      h("button", { class: "btn", onclick: async () => { await api("/api/programs/" + p.id, { method: "PUT", body: { title: t.value, description: d.value, shared: sh.checked } }); close(); paintTool(); loadDrawer(); if (location.hash.startsWith("#/tools/")) route(); } }, "Сохранить")]);
 }
 async function uploadFiles(files) {
   for (const f of files) {
@@ -557,20 +557,90 @@ async function send() {
   S.busy = false; $send.disabled = false; loadDrawer();
 }
 
-/* ---------- инструменты (галерея) ---------- */
-async function viewTools() {
-  const box = pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Проекты"),
-    h("p", {}, "Программы под ваши задачи. Новая создаётся в чате: опишите задачу, Лоцман задаст вопросы и соберёт программу. Опубликованные проекты попадают в библиотеку сообщества, и Лоцман берёт их за основу, а не пишет с нуля.")),
-    h("button", { class: "btn amber", onclick: () => askToChatPrefill("Нужна программа: ") }, "Новый проект")));
-  let d; try { d = await api("/api/programs"); } catch (e) { box.append(h("div", { class: "err" }, e.message)); return; }
-  const tile = (title, desc, on, foot) => h("button", { class: "pcard", onclick: on }, h("b", {}, title), h("small", {}, desc || ""), foot ? h("small", { class: "when" }, foot) : null);
-  const openIn = (kind, id) => () => { S.tool = { kind, id: String(id) }; S.toolMax = false; S.drawerTab = "tools"; go("#/chat"); };
-  box.append(h("div", { class: "section-title" }, "Мои проекты"),
-    d.mine.length ? h("div", { class: "gallery" }, ...d.mine.map(p => tile(p.title, (p.description || "").slice(0, 140), openIn("u", p.id), (p.shared ? "Опубликован. " : "") + "Изменён " + fmtDate(p.updated_at))))
-      : h("p", { class: "note" }, "Пока пусто. Например: флотометр под план вывоза, планировщик окон погрузки, калькулятор демерреджа, сравнение схем перевалки."));
-  box.append(h("div", { class: "section-title" }, "Базовые программы"), h("div", { class: "gallery" }, ...d.builtin.map(b => tile(b.title, b.description, openIn("b", b.slug)))));
-  if (d.shared.length) box.append(h("div", { class: "section-title" }, "Библиотека сообщества"),
-    h("div", { class: "gallery" }, ...d.shared.map(p => tile(p.title, (p.description || "").slice(0, 140), openIn("u", p.id), "Автор: " + p.author))));
+/* ---------- песочница: проекты как живые приборы ---------- */
+const SBX = { tab: "all", q: "" };
+function sbxPreview(src, title) {
+  const box = h("div", { class: "sbx-shot" });
+  const fr = h("iframe", { src, title: "Предпросмотр: " + title, loading: "lazy", tabindex: "-1", "aria-hidden": "true", sandbox: "allow-scripts" });
+  box.append(fr, h("div", { class: "sbx-glass" }));
+  const fit = () => { const w = box.clientWidth || 360; fr.style.transform = `scale(${w / 1280})`; };
+  requestAnimationFrame(fit); new ResizeObserver(fit).observe(box);
+  return box;
+}
+async function viewTools(ref) {
+  if (ref) return viewProject(ref);
+  const listBox = h("div", { class: "sbx-grid" });
+  const ta = h("textarea", { rows: 1, placeholder: "Например: прибор, который по осадке и скорости показывает, успевает ли судно к окну погрузки", "aria-label": "Опишите программу",
+    oninput: autoGrow, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); build(); } } });
+  const build = () => { const t = ta.value.trim(); if (!t) return ta.focus(); askToChat("Нужна программа: " + t); };
+  const search = h("input", { class: "sbx-search", type: "search", placeholder: "Найти прибор", value: SBX.q, "aria-label": "Поиск по проектам",
+    oninput: e => { SBX.q = e.target.value.toLowerCase(); paint(); } });
+  const TABS = [["all", "Все"], ["mine", "Мои"], ["shared", "Сообщество"], ["builtin", "Базовые"]];
+  const tabs = h("div", { class: "sbx-tabs", role: "tablist" }, ...TABS.map(([k, l]) => h("button", { class: SBX.tab === k ? "on" : "", "data-k": k,
+    onclick: () => { SBX.tab = k; [...tabs.children].forEach(b => b.classList.toggle("on", b.dataset.k === k)); paint(); } }, l)));
+  const page = h("div", { class: "page sbx" },
+    h("section", { class: "sbx-head" }, h("div", { class: "sbx-inner" },
+      h("h1", {}, "Песочница"),
+      h("p", { class: "sbx-sub" }, "Здесь живут ваши приборы: калькуляторы, флотометры, симуляторы. Каждый работает прямо на странице — откройте, покрутите, доработайте словами."),
+      h("div", { class: "sbx-compose" }, h("span", { class: "sbx-prompt" }, "Собрать прибор"), ta, h("button", { class: "send", "aria-label": "Собрать", onclick: build }, icon("send"))))),
+    h("div", { class: "sbx-inner" }, h("div", { class: "sbx-bar" }, tabs, search), listBox));
+  $main.replaceChildren(page);
+  let d;
+  try { d = await api("/api/programs"); } catch (e) { listBox.replaceChildren(h("p", { class: "err" }, e.message)); return; }
+  const all = [
+    ...d.mine.map(p => ({ g: "mine", ref: "u" + p.id, title: p.title, desc: p.description, src: `/run/program/${p.id}?v=${Math.round(p.updated_at)}`, meta: (p.shared ? "Опубликован · " : "Мой · ") + "изменён " + fmtDate(p.updated_at) })),
+    ...d.shared.map(p => ({ g: "shared", ref: "u" + p.id, title: p.title, desc: p.description, src: `/run/program/${p.id}?v=${Math.round(p.updated_at)}`, meta: "Сообщество · " + p.author })),
+    ...d.builtin.map(b => ({ g: "builtin", ref: "b" + b.slug, title: b.title, desc: b.description, src: "/run/builtin/" + b.slug, meta: "Базовый прибор" })),
+  ];
+  function paint() {
+    const q = SBX.q.trim();
+    const rows = all.filter(x => (SBX.tab === "all" || x.g === SBX.tab) && (!q || (x.title + " " + (x.desc || "")).toLowerCase().includes(q)));
+    const tiles = rows.map(x => h("a", { class: "sbx-tile", href: "#/tools/" + x.ref },
+      sbxPreview(x.src, x.title),
+      h("div", { class: "sbx-cap" }, h("b", {}, x.title), h("p", {}, (x.desc || "").slice(0, 150)), h("small", {}, x.meta))));
+    const blank = h("button", { class: "sbx-tile sbx-new", onclick: () => ta.focus() },
+      h("div", { class: "sbx-shot sbx-blank" }, h("span", {}, "+")),
+      h("div", { class: "sbx-cap" }, h("b", {}, "Новый прибор"), h("p", {}, "Опишите задачу в строке сверху — Лоцман задаст вопросы и соберёт программу."), h("small", {}, "Сборка в чате с ассистентом")));
+    listBox.replaceChildren(...(SBX.tab === "all" || SBX.tab === "mine" ? [blank] : []), ...tiles,
+      ...(rows.length ? [] : [h("p", { class: "sbx-empty" }, q ? "По этому запросу приборов нет." : SBX.tab === "mine" ? "Своих приборов пока нет — соберите первый." : "Здесь пока пусто.")]));
+  }
+  paint();
+  ta.focus();
+}
+
+async function viewProject(ref) {
+  const kind = ref[0], id = ref.slice(1);
+  let p = null, title = BUILTIN_NAMES[id] || "Прибор", desc = "", src;
+  if (kind === "u") {
+    try { p = await api("/api/programs/" + id); } catch (e) { toast(e.message, true); return go("#/tools"); }
+    title = p.title; desc = p.description || ""; src = `/run/program/${id}?v=${Math.round(p.updated_at)}`;
+  } else {
+    src = "/run/builtin/" + id;
+    try { const d = await api("/api/programs"); const b = d.builtin.find(x => x.slug === id); if (b) { title = b.title; desc = b.description || ""; } } catch (_) {}
+  }
+  const frame = h("iframe", { src, title, sandbox: "allow-scripts allow-downloads allow-modals" });
+  const openChat = () => { S.tool = { kind, id: String(id) }; S.toolMax = false; S.drawerTab = "tools"; go("#/chat"); };
+  const actions = [];
+  if (p && p.own) {
+    actions.push(h("button", { class: "btn amber block", onclick: openChat }, "Доработать словами"));
+    actions.push(h("button", { class: "btn onDark block", onclick: () => editMeta(p) }, p.shared ? "Название и публикация" : "Опубликовать или переименовать"));
+  } else if (p) {
+    actions.push(h("button", { class: "btn amber block", onclick: async () => { const r = await api(`/api/programs/${p.id}/copy`, { method: "POST" }); toast("Копия в ваших приборах"); go("#/tools/u" + r.id); } }, "Скопировать себе и доработать"));
+  } else {
+    actions.push(h("button", { class: "btn amber block", onclick: () => askToChatPrefill(`Возьми базовую программу «${title}» за основу и доработай: `) }, "Сделать свою версию"));
+  }
+  if (p) actions.push(h("button", { class: "btn onDark block", onclick: () => exportProject(p) }, "Выгрузить"));
+  actions.push(h("a", { class: "btn onDark block", href: src, target: "_blank", rel: "noopener" }, "Открыть в отдельной вкладке"));
+  const bench = h("div", { class: "bench" },
+    h("aside", { class: "bench-side" },
+      h("a", { class: "bench-back", href: "#/tools" }, "← Песочница"),
+      h("h2", {}, title),
+      h("p", { class: "bench-meta" }, p ? (p.own ? (p.shared ? "Ваш · опубликован" : "Ваш · виден только вам") : "Автор: " + p.author) + " · изменён " + fmtDate(p.updated_at) : "Базовый прибор Лоцмана"),
+      desc ? h("div", { class: "bench-desc" }, desc) : null,
+      h("div", { class: "bench-actions" }, ...actions),
+      h("p", { class: "bench-note" }, "Прибор работает в изолированной среде: без доступа к интернету и вашим данным. Расчёты — внутри страницы.")),
+    h("section", { class: "bench-stage" }, h("div", { class: "bench-frame" }, frame)));
+  $main.replaceChildren(bench);
 }
 
 /* ---------- карта ---------- */
