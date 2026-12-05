@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ВагоноМетр — потребность в парке</title>
+<style>
+:root{--n:#1F3864;--l:#8EAADB;--b:#dde3ee;--m:#667189;--s:#eef2f9;--a:#d9a441}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1b2433;background:#f4f6fa}
+.wrap{padding:16px;max-width:1240px;margin:auto;display:grid;gap:14px}
+.card{background:#fff;border:1px solid var(--b);border-radius:12px;padding:14px;overflow-x:auto}
+h2{font-size:15px;color:var(--n);margin:0 0 10px}
+.top{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+label{font-size:13px;color:var(--m)}input{width:100%;padding:6px 8px;border:1px solid var(--b);border-radius:7px;font:inherit;margin-top:3px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 6px;border-bottom:1px solid var(--b);text-align:left;vertical-align:bottom}th{color:var(--n);background:var(--s);font-weight:600;font-size:12.5px}
+td input{margin:0;min-width:70px}.r{text-align:right;white-space:nowrap}
+.kpi{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}.kpi div{background:var(--s);border-radius:10px;padding:10px}.kpi b{display:block;font-size:22px;color:var(--n)}.kpi small{color:var(--m)}
+button{background:var(--n);color:#fff;border:0;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}button.g{background:#fff;color:var(--n);border:1px solid var(--b)}
+.f{font-size:12.5px;color:var(--m);background:#fbfcfe;border-left:3px solid var(--l);padding:8px 10px;white-space:pre-wrap}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:900px){.two{grid-template-columns:1fr}}
+.warn{color:#b3261e}
+</style></head><body><div class="wrap">
+<div class="card"><h2>ВагоноМетр: сколько вагонов нужно под план перевозки</h2>
+<div class="f" style="margin-bottom:10px">Все цифры ниже — пример для демонстрации. Замените их своими: фактическим пробегом, простоями и статнагрузкой вашего парка за 3–6 месяцев. Расчёт идёт в браузере, ничего не отправляется.</div>
+<div class="top">
+<label>Резерв парка на ремонт и неравномерность, %<input id="res" type="number" value="8" step="1"></label>
+<label>Ставка за вагоно-сутки, руб. (аренда / владение, необязательно)<input id="rate" type="number" value="0" step="50"></label>
+<label>Дней в месяце для расчёта<input id="days" type="number" value="30.4" step="0.1"></label>
+</div></div>
+<div class="card"><h2>Направления</h2>
+<table id="tbl"><thead><tr>
+<th>Направление</th><th>Объём, т/мес</th><th>Статнагрузка, т/ваг</th><th>Гружёный рейс, км</th><th>Порожний возврат, км</th><th>Пробег гружёного, км/сут</th><th>Пробег порожнего, км/сут</th><th>Погрузка, сут</th><th>Выгрузка, сут</th><th>Ожидание у порта/получателя, сут</th>
+<th class="r">Оборот, сут</th><th class="r">Погрузка, ваг/сут</th><th class="r">Парк, ваг</th><th></th></tr></thead><tbody></tbody></table>
+<p><button class="g" id="add">+ Направление</button> <button class="g" id="csv">Скачать CSV</button></p></div>
+<div class="card"><h2>Итог</h2><div class="kpi" id="kpi"></div></div>
+<div class="two">
+<div class="card"><h2>Из чего складывается оборот</h2><div id="bars"></div></div>
+<div class="card"><h2>Парк при росте ожидания у порта</h2><div id="sens"></div></div>
+</div>
+<div class="f">Как считается:
+Оборот вагона = гружёный рейс / пробег гружёного + порожний возврат / пробег порожнего + погрузка + выгрузка + ожидание
+Погрузка, ваг/сут = объём в месяц / статнагрузка / дней в месяце
+Парк на направлении = погрузка в сутки × оборот (формула оборота: число вагонов = поток × время цикла)
+Итого парк = ⌈ Σ парк × (1 + резерв) ⌉
+Вагоно-сутки в месяц = парк × дней в месяце; стоимость тонны = вагоно-сутки × ставка / объём
+Правый график: насколько вырастет потребный парк, если ожидание у порта на всех направлениях увеличится на 1–10 суток. Обычно это самый большой и самый управляемый элемент оборота.</div>
+</div>
+<script>
+const $=id=>document.getElementById(id), fmt=(x,d=1)=>(isFinite(x)?x:0).toLocaleString('ru-RU',{maximumFractionDigits:d,minimumFractionDigits:d});
+const K=['n','v','q','lk','ek','ls','es','tl','tu','tw'];
+let rows=[
+ {n:'Пример: уголь → порт Дальнего Востока',v:300000,q:69,lk:4800,ek:4800,ls:500,es:550,tl:1.5,tu:1.5,tw:4},
+ {n:'Пример: уголь → порт Северо-Запада',v:150000,q:69,lk:3900,ek:3900,ls:480,es:520,tl:1.5,tu:1.5,tw:2.5}];
+const turn=(r,dw=0)=>(r.ls>0?r.lk/r.ls:0)+(r.es>0?r.ek/r.es:0)+(+r.tl||0)+(+r.tu||0)+(+r.tw||0)+dw;
+const daily=r=>{const d=+$('days').value||30.4;return r.q>0?r.v/r.q/d:0};
+function draw(){
+  const tb=$('tbl').querySelector('tbody');tb.innerHTML='';
+  rows.forEach((r,i)=>{const tr=document.createElement('tr');
+    tr.innerHTML=K.map(k=>`<td><input ${k==='n'?'':'type="number" step="any"'} value="${String(r[k]).replace(/"/g,'&quot;')}" data-k="${k}" style="${k==='n'?'min-width:210px':''}"></td>`).join('')+`<td class="r"></td><td class="r"></td><td class="r"></td><td><button class="g" title="Удалить">✕</button></td>`;
+    tr.querySelectorAll('input').forEach(inp=>inp.oninput=()=>{r[inp.dataset.k]=inp.dataset.k==='n'?inp.value:+inp.value;calc()});
+    tr.querySelector('button').onclick=()=>{rows.splice(i,1);draw()};tb.append(tr)});
+  calc();
+}
+function need(dw){return rows.reduce((a,r)=>a+daily(r)*turn(r,dw),0)}
+function calc(){
+  const res=+$('res').value||0,rate=+$('rate').value||0,d=+$('days').value||30.4;
+  [...$('tbl').querySelectorAll('tbody tr')].forEach((tr,i)=>{const c=tr.children,r=rows[i],n=K.length;
+    c[n].textContent=fmt(turn(r),1);c[n+1].textContent=fmt(daily(r),1);c[n+2].textContent=fmt(daily(r)*turn(r),0)});
+  const base=need(0),park=Math.ceil(base*(1+res/100)-1e-9),vol=rows.reduce((a,r)=>a+(+r.v||0),0),wd=park*d;
+  const avgT=vol>0?rows.reduce((a,r)=>a+turn(r)*(+r.v||0),0)/vol:0;
+  $('kpi').innerHTML=`<div><small>Парк с резервом, вагонов</small><b>${fmt(park,0)}</b></div>
+  <div><small>Без резерва (дробно)</small><b>${fmt(base,1)}</b></div>
+  <div><small>Средневзвешенный оборот, сут</small><b>${fmt(avgT,1)}</b></div>
+  <div><small>Вагоно-сутки в месяц</small><b>${fmt(wd,0)}</b></div>
+  <div><small>Объём, т/мес</small><b>${fmt(vol,0)}</b></div>`+
+  (rate>0?`<div><small>Стоимость парка, руб./мес</small><b>${fmt(wd*rate,0)}</b></div><div><small>Парк на тонну, руб./т</small><b>${fmt(vol>0?wd*rate/vol:0,1)}</b></div>`:'');
+  // структура оборота
+  const parts=[['Гружёный рейс','#1F3864',r=>r.ls>0?r.lk/r.ls:0],['Порожний возврат','#8EAADB',r=>r.es>0?r.ek/r.es:0],['Погрузка','#5d8f6d',r=>+r.tl||0],['Выгрузка','#9bc4a6',r=>+r.tu||0],['Ожидание','#d9a441',r=>+r.tw||0]];
+  const W=560,rowH=34,H=rows.length*rowH+46,L=10,mx=Math.max(1,...rows.map(r=>turn(r)));
+  let s=`<svg viewBox="0 0 ${W} ${H}" width="100%">`;
+  rows.forEach((r,i)=>{let x=L;const y=i*rowH+6;s+=`<text x="${L}" y="${y+9}" font-size="11" fill="#667189">${(r.n||'').replace(/</g,'&lt;').slice(0,60)}</text>`;
+    parts.forEach(([nm,col,f])=>{const w=f(r)/mx*(W-L-60);if(w>0){s+=`<rect x="${x}" y="${y+13}" width="${w}" height="14" fill="${col}"><title>${nm}: ${fmt(f(r),1)} сут</title></rect>`;x+=w}});
+    s+=`<text x="${x+6}" y="${y+25}" font-size="11" fill="#1F3864">${fmt(turn(r),1)} сут</text>`});
+  let lx=L;parts.forEach(([nm,col])=>{s+=`<rect x="${lx}" y="${H-16}" width="10" height="10" fill="${col}"/><text x="${lx+14}" y="${H-7}" font-size="11" fill="#667189">${nm}</text>`;lx+=nm.length*6.4+30});
+  $('bars').innerHTML=s+'</svg>';
+  // чувствительность к ожиданию
+  const W2=560,H2=230,P=38,ds=[0,1,2,3,4,5,6,7,8,9,10],ys=ds.map(x=>Math.ceil(need(x)*(1+res/100)-1e-9)),y0=ys[0],y1=Math.max(...ys,y0+1);
+  const X=x=>P+x/10*(W2-2*P),Y=y=>H2-P-(y-y0)/(y1-y0||1)*(H2-2*P);
+  let t=`<svg viewBox="0 0 ${W2} ${H2}" width="100%"><line x1="${P}" y1="${H2-P}" x2="${W2-P}" y2="${H2-P}" stroke="#dde3ee"/>`;
+  ds.forEach(x=>t+=`<text x="${X(x)}" y="${H2-P+16}" font-size="11" fill="#667189" text-anchor="middle">${x?'+'+x:'база'}</text>`);
+  t+=`<text x="${W2-P}" y="${H2-4}" font-size="11" fill="#667189" text-anchor="end">сутки ожидания сверх текущих</text>`;
+  t+=`<polyline fill="none" stroke="#1F3864" stroke-width="2.5" points="${ds.map((x,i)=>X(x)+','+Y(ys[i])).join(' ')}"/>`;
+  ds.forEach((x,i)=>t+=`<circle cx="${X(x)}" cy="${Y(ys[i])}" r="${x?3:5}" fill="${x?'#8EAADB':'#d9a441'}"/>`+(i%2==0?`<text x="${X(x)}" y="${Y(ys[i])-8}" font-size="11" text-anchor="middle" fill="#1F3864">${fmt(ys[i],0)}</text>`:''));
+  const per=rows.reduce((a,r)=>a+daily(r),0)*(1+res/100);
+  t+=`<text x="${P}" y="14" font-size="12" fill="#667189">Каждые +1 сут ожидания ≈ +${fmt(per,0)} вагонов парка</text>`;
+  $('sens').innerHTML=t+'</svg>';
+}
+$('add').onclick=()=>{rows.push({n:'Новое направление',v:100000,q:69,lk:2000,ek:2000,ls:450,es:500,tl:1.5,tu:1.5,tw:2});draw()};
+$('csv').onclick=()=>{const head=['Направление','Объём т/мес','Статнагрузка т','Гружёный км','Порожний км','Пробег гружёного км/сут','Пробег порожнего км/сут','Погрузка сут','Выгрузка сут','Ожидание сут','Оборот сут','Погрузка ваг/сут','Парк ваг'];
+  const lines=[head.join(';'),...rows.map(r=>[...K.map(k=>r[k]),turn(r).toFixed(2),daily(r).toFixed(2),(daily(r)*turn(r)).toFixed(1)].join(';'))];
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+lines.join('\n')],{type:'text/csv'}));a.download='vagonometr.csv';a.click()};
+['res','rate','days'].forEach(id=>$(id).oninput=calc);
+draw();
+</script></body></html>

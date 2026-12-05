@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Пени за просрочку доставки</title>
+<style>
+:root{--n:#1F3864;--l:#8EAADB;--b:#dde3ee;--m:#667189;--s:#eef2f9}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1b2433;background:#f4f6fa}
+.wrap{padding:16px;max-width:1150px;margin:auto;display:grid;gap:14px}
+.card{background:#fff;border:1px solid var(--b);border-radius:12px;padding:14px;overflow-x:auto}
+h2{font-size:15px;color:var(--n);margin:0 0 10px}
+input{width:100%;padding:6px 8px;border:1px solid var(--b);border-radius:7px;font:inherit}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 6px;border-bottom:1px solid var(--b);text-align:left}th{color:var(--n);background:var(--s);font-size:12.5px}
+.r{text-align:right;white-space:nowrap}
+.kpi{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}.kpi div{background:var(--s);border-radius:10px;padding:10px}.kpi b{display:block;font-size:22px;color:var(--n)}.kpi small{color:var(--m)}
+button{background:var(--n);color:#fff;border:0;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}button.g{background:#fff;color:var(--n);border:1px solid var(--b)}
+.f{font-size:12.5px;color:var(--m);background:#fbfcfe;border-left:3px solid var(--l);padding:8px 10px;white-space:pre-wrap}
+.cap{color:#8a5a00}
+</style></head><body><div class="wrap">
+<div class="card"><h2>Пени за просрочку доставки груза (ст. 97 Устава железнодорожного транспорта РФ)</h2>
+<div class="f">Пени — 6 % платы за перевозку за каждые сутки просрочки, неполные сутки считаются полными, но не больше самой платы за перевозку.
+Срок доставки по каждой накладной берите из накладной или рассчитайте по действующим правилам исчисления сроков доставки. Перед подачей претензии проверьте, нет ли оснований для освобождения перевозчика от ответственности по действующей редакции Устава.
+Строки ниже — пример, замените своими данными. Расчёт идёт в браузере.</div></div>
+<div class="card"><h2>Накладные и вагоны</h2>
+<table id="tbl"><thead><tr><th>Накладная</th><th>Вагон / контейнер</th><th>Плата за перевозку, руб.</th><th>Срок доставки истекает</th><th>Фактическое прибытие</th><th class="r">Просрочка, сут</th><th class="r">Пени, руб.</th><th></th></tr></thead><tbody></tbody></table>
+<p><button class="g" id="add">+ Строка</button> <button class="g" id="copy">Скопировать таблицу для претензии</button> <button class="g" id="csv">Скачать CSV</button></p></div>
+<div class="card"><h2>Итог</h2><div class="kpi" id="kpi"></div></div>
+<div class="f">Как считается:
+Просрочка, сут = ⌈ (прибытие − истечение срока) / 24 ч ⌉, если прибытие позже срока; иначе 0
+Пени = min(плата × 6 % × сутки просрочки; плата)
+Ограничение достигается на 17-е сутки просрочки (17 × 6 % = 102 %): дальше пени не растут.
+Шаблон претензии — в разделе «Регламенты» → «Претензия перевозчику о пени за просрочку доставки».</div>
+</div>
+<script>
+const $=id=>document.getElementById(id), fmt=(x,d=2)=>(isFinite(x)?x:0).toLocaleString('ru-RU',{maximumFractionDigits:d,minimumFractionDigits:d});
+const K=['inv','car','fee','due','arr'];
+let rows=[
+ {inv:'ЭА000001 (пример)',car:'00000001',fee:185000,due:'2026-11-10T23:59',arr:'2026-11-13T08:15'},
+ {inv:'ЭА000001 (пример)',car:'00000002',fee:185000,due:'2026-11-10T23:59',arr:'2026-11-10T21:40'},
+ {inv:'ЭА000002 (пример)',car:'00000003',fee:212500,due:'2026-11-12T23:59',arr:'2026-11-20T06:00'}];
+const late=r=>{const a=Date.parse(r.arr),d=Date.parse(r.due);return isFinite(a)&&isFinite(d)&&a>d?Math.ceil((a-d)/864e5):0};
+const peni=r=>Math.min((+r.fee||0)*0.06*late(r),+r.fee||0);
+function draw(){
+  const tb=$('tbl').querySelector('tbody');tb.innerHTML='';
+  rows.forEach((r,i)=>{const tr=document.createElement('tr');
+    tr.innerHTML=K.map(k=>`<td><input ${k==='fee'?'type="number" step="0.01"':k==='due'||k==='arr'?'type="datetime-local"':''} value="${String(r[k]).replace(/"/g,'&quot;')}" data-k="${k}"></td>`).join('')+`<td class="r"></td><td class="r"></td><td><button class="g" title="Удалить">✕</button></td>`;
+    tr.querySelectorAll('input').forEach(inp=>inp.oninput=()=>{r[inp.dataset.k]=inp.dataset.k==='fee'?+inp.value:inp.value;calc()});
+    tr.querySelector('button').onclick=()=>{rows.splice(i,1);draw()};tb.append(tr)});
+  calc();
+}
+function calc(){
+  [...$('tbl').querySelectorAll('tbody tr')].forEach((tr,i)=>{const c=tr.children,r=rows[i],capped=late(r)>=17;
+    c[5].textContent=late(r);c[6].innerHTML=fmt(peni(r))+(capped?' <span class="cap" title="Достигнут предел — плата за перевозку">(предел)</span>':'')});
+  const lateRows=rows.filter(r=>late(r)>0),sum=rows.reduce((a,r)=>a+peni(r),0),fee=rows.reduce((a,r)=>a+(+r.fee||0),0);
+  $('kpi').innerHTML=`<div><small>Пени к взысканию, руб.</small><b>${fmt(sum)}</b></div><div><small>Строк с просрочкой</small><b>${lateRows.length} из ${rows.length}</b></div>
+  <div><small>Наибольшая просрочка, сут</small><b>${Math.max(0,...rows.map(late))}</b></div><div><small>Пени к плате за перевозку</small><b>${fmt(fee?sum/fee*100:0,1)} %</b></div>`;
+}
+const table=()=>[['Накладная','Вагон/контейнер','Плата за перевозку, руб.','Срок доставки','Прибытие','Просрочка, сут','Пени, руб.'],
+  ...rows.filter(r=>late(r)>0).map(r=>[r.inv,r.car,(+r.fee).toFixed(2),r.due.replace('T',' '),r.arr.replace('T',' '),late(r),peni(r).toFixed(2)]),
+  ['Итого','','','','','',rows.reduce((a,r)=>a+peni(r),0).toFixed(2)]];
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(table().map(l=>l.join('\t')).join('\n'));$('copy').textContent='Скопировано'}catch(_){$('copy').textContent='Буфер недоступен — скачайте CSV'}setTimeout(()=>$('copy').textContent='Скопировать таблицу для претензии',2000)};
+$('csv').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+table().map(l=>l.join(';')).join('\n')],{type:'text/csv'}));a.download='peni-prosrochka.csv';a.click()};
+$('add').onclick=()=>{rows.push({inv:'',car:'',fee:0,due:'',arr:''});draw()};
+draw();
+</script></body></html>

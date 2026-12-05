@@ -667,6 +667,34 @@ KB_SEED_DIRS = {"sea": os.path.join(os.path.dirname(__file__), "kb_seed"),
                 "rail": os.path.join(os.path.dirname(__file__), "kb_seed_rail")}
 
 
+# Документы, которые заменены новыми: их убираем из базы методик (и из векторного хранилища)
+KB_RETIRED = {"rail": ("03 Провозная плата — как устроен расчёт по 10-01.md",)}
+
+
+def retire_kb_once():
+    from . import ai
+    n = 0
+    for dom, names in KB_RETIRED.items():
+        for name in names:
+            for k in db.q("SELECT * FROM kb_files WHERE domain=? AND filename=?", (dom, name)):
+                try:
+                    vs = db.get_setting(ai.vs_key(dom))
+                    if vs and k["openai_file_id"]:
+                        cl = ai.client()
+                        cl.vector_stores.files.delete(file_id=k["openai_file_id"], vector_store_id=vs)
+                        cl.files.delete(k["openai_file_id"])
+                except Exception:  # noqa: BLE001
+                    pass
+                if k["local_path"]:
+                    try:
+                        os.remove(k["local_path"])
+                    except OSError:
+                        pass
+                db.run("DELETE FROM kb_files WHERE id=?", (k["id"],))
+                n += 1
+    return n
+
+
 def seed_kb_once():
     """Загружает документы базы методик каждого кабинета из репозитория, если их ещё нет (нужен ключ OpenAI)."""
     import io
@@ -674,6 +702,7 @@ def seed_kb_once():
     if not db.get_setting("openai_key_enc"):
         return 0
     from . import ai
+    retire_kb_once()
     n = 0
     for dom, seed_dir in KB_SEED_DIRS.items():
         if not os.path.isdir(seed_dir):
@@ -722,7 +751,81 @@ COMMUNITY_SEED = [
      "предельный эффект +1 конвенционал / +1 Arc7, сценарии, экспорт SVG, партии/мес или MTPA. "
      "Ключевые слова: флотометр, флот, номограмма, судосутки, перевалка, хаб, Arc7, конвенционал, вывоз.",
      ("Флотометр", "ФлотоМетр")),
+    ("seed_rail_stack_v1", "rail_port_stack.html", "Стык «вагон — склад — судно»",
+     "Имитация по суткам: подход вагонов с неравномерностью, выгрузка на склад, накопление партии и погрузка судов у одного причала. "
+     "Показывает, где теряется время — в очереди вагонов или у судна: вагоно-сутки ожидания, простой судов, заполнение склада. "
+     "Ключевые слова: перевалка ж/д–море, накопление, склад, очередь вагонов, простой, порт, терминал.",
+     ("Стык «вагон — склад — судно»",), "rail"),
 ]
+
+# Стартовые заметки «Опыта сообщества» (от имени администратора, по открытым источникам)
+POST_SEED = [
+    ("post_rail_tariff2026_v1", "rail", "Тарифы 2026: Прейскурант 10-01 заменило Тарифное руководство № 1",
+     """Подготовлено редакцией Лоцмана по открытым источникам, данные на 05.12.2026.
+
+**Что произошло**
+
+- С 1 января 2026 года тарифы на грузовые перевозки РЖД и услуги инфраструктуры определяет Тарифное руководство № 1 — приказ ФАС России от 06.11.2025 № 894/25. Прейскурант № 10-01 (постановление ФЭК от 2003 года) утратил силу.
+- Тарифы проиндексированы на 10 % с декабря 2025 года.
+- Приказом ФАС от 24.04.2026 № 306/26 с 1 июня 2026 года введён повышающий коэффициент 2,0 к ряду перевозок к пограничным переходам.
+
+**Что это значит для расчётов**
+
+1. В моделях и записках указывайте документ и дату редакции: «по Тарифному руководству № 1 в редакции на …».
+2. Для перевозок до 2026 года (претензии, сверки) считайте по Прейскуранту 10-01 в редакции на дату перевозки.
+3. Проверяйте специальные коэффициенты для своего направления: они меняются несколько раз в год.
+
+**Источники**
+
+- [Обзор приказа ФАС № 894/25 — ppt.ru](https://ppt.ru/obzory/vstupaet-v-silu/prikaz-fas-rossii-06-11-2025-894-25-ob-utverzhdenii-tarifov-na-perevozki-gruzov-rzhd)
+- [Обзор приказа ФАС № 306/26 — ppt.ru](https://ppt.ru/obzory/vstupaet-v-silu/prikaz-fas-rossii-24-04-2026-306-26)
+- [«Деловой Петербург», 05.01.2026](https://www.dp.ru/a/2026/01/05/fas-prinjala-dokument--regulirujushhij)
+- [«Эксперт» об индексации и экономике перевозок угля](https://expert.ru/promishlennost/perevozka-uglya-dvizhetsya-k-rentabelnosti/)""",
+     "тариф, Тарифное руководство № 1, 10-01, ФАС, индексация"),
+    ("post_rail_east_v1", "rail", "Восточный полигон в цифрах: декабрь 2026",
+     """Подготовлено редакцией Лоцмана по открытым источникам, данные на 05.12.2026. Полный разбор — в разделе «Сценарии», пример «Восточный полигон: хватит ли мощности под уголь».
+
+| Показатель | Значение | Источник |
+|---|---|---|
+| Провозная способность БАМа и Транссиба | 180 млн т, достигнута в 2024 году | ТАСС / РИА «Новости» |
+| Цель | 210 млн т к концу 2030, 270 млн т к концу 2032 | TKS.ru, 05.11.2026 |
+| Стоимость третьего этапа по паспорту | 3,74 трлн руб. | «Коммерсантъ» |
+| Инвестпрограмма РЖД 2026 | 713,6 млрд руб., на магистральную инфраструктуру — 62,2 млрд | «Российская газета», 29.01.2026 |
+| Погрузка сети в 2025 году | 1,116 млрд т (−5,6 %) | AK&M, 12.01.2026 |
+| Погрузка на восток в 2025 году | 294,7 млн т, исторический максимум | EastRussia со ссылкой на РЖД |
+| Экспорт угля по сети, январь–июль 2026 | 110,6 млн т (+7,2 %) | TKS.ru, 10.08.2026 |
+
+**Как читать:** сеть в целом теряет погрузку, а восток растёт. Крупные объекты третьего этапа — второй Кодарский тоннель к концу 2030 года, вторые Северомуйский и Кузнецовский тоннели и мост через Амур к концу 2032 года. До этого прирост вывоза на восток идёт в основном за счёт перераспределения мощности и ускорения оборота вагонов.
+
+**Ссылки**
+
+- [Савельев о 180 млн т и третьем этапе](https://finance.mail.ru/article/savelev-zayavil-o-stabilnom-razvitii-vostochnogo-poligona-67776363/)
+- [Транссиб и БАМ: 270 млн т к концу 2032 года — TKS.ru](https://www.tks.ru/logistics/2026/11/05/0001/transsib-i-bam-smogut-perevozit-do-270-mln-tonn-gruzov-k-kontsu-2032-goda/)
+- [Сроки тоннелей и моста — Минтранс](https://www.mintrans.gov.ru/press-center/news/11187)
+- [Инвестпрограмма РЖД 2026 — РГ](https://rg.ru/2026/01/29/reg-dfo/pora-nabirat-hod.html)
+- [Погрузка 2025 — AK&M](https://www.akm.ru/news/pogruzka_na_seti_rzhd_v_2025_godu_upala_na_5_6/)""",
+     "Восточный полигон, БАМ, Транссиб, уголь, провозная способность"),
+    ("post_rail_howto_v1", "rail", "Как работать в кабинете «Ж/д»: от вопроса до расчёта",
+     """Короткая инструкция от редакции Лоцмана.
+
+1. **Ассистент.** Опишите задачу словами: «сколько полувагонов нужно под план», «как посчитать пени». Лоцман уточнит данные, посчитает кодом на сервере и при необходимости соберёт программу в «Проекты».
+2. **Проекты.** Базовые инструменты: «ВагоноМетр — потребность в парке» и «Пени за просрочку доставки». В библиотеке сообщества — «Стык «вагон — склад — судно»»: имитация накопления партии у порта. Любой инструмент можно скопировать и доработать словами.
+3. **Регламенты.** Устав ЖДТ, 17-ФЗ, правила перевозок и претензий, Тарифное руководство № 1, СМГС, ЦИМ, RID — со ссылками на первоисточники. Шаблоны: претензия о пени, требование коммерческого акта, чек-лист по заявке на перевозку, запрос ставки перевалки. Юрист кабинета проверяет редакции по официальным источникам.
+4. **Сценарии.** Доска расследования: улики с источниками, версии, индикаторы. Пример — «Восточный полигон: хватит ли мощности под уголь».
+5. **Карта.** Пути OpenRailwayMap и узлы перевалки ж/д–море в России и мире; у каждого узла — ссылка на открытый источник.
+
+**Правила платформы:** только открытые данные, без коммерческой тайны; цифры без источника Лоцман не придумывает и попросит данные.""",
+     "инструкция, ВагоноМетр, пени, регламенты, сценарии"),
+]
+
+
+def seed_posts_once(admin_id):
+    for flag, dom, title, body, tags in POST_SEED:
+        if db.get_setting(flag):
+            continue
+        db.run("INSERT INTO posts(user_id,title,body,tags,created_at,domain) VALUES(?,?,?,?,?,?)",
+               (admin_id, title, body, tags, db.now(), dom))
+        db.set_setting(flag, True)
 
 
 def seed_community_once():
@@ -730,22 +833,24 @@ def seed_community_once():
     admin = db.one("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")
     if not admin:
         return False
-    for flag, fname, title, desc, old_titles in COMMUNITY_SEED:
+    for flag, fname, title, desc, old_titles, *rest in COMMUNITY_SEED:
+        dom = rest[0] if rest else "sea"
         if db.get_setting(flag):
             continue
         with open(os.path.join(SEED_DIR, fname), encoding="utf-8") as f:
             page = f.read()
         now = db.now()
         marks = ",".join("?" * len(old_titles))
-        prev = db.one(f"SELECT id FROM programs WHERE user_id=? AND title IN ({marks}) ORDER BY id LIMIT 1",
-                      (admin["id"], *old_titles))
+        prev = db.one(f"SELECT id FROM programs WHERE user_id=? AND domain=? AND title IN ({marks}) ORDER BY id LIMIT 1",
+                      (admin["id"], dom, *old_titles))
         if prev:
             db.run("UPDATE programs SET title=?, description=?, html=?, shared=1, updated_at=? WHERE id=?",
                    (title, desc, page, now, prev["id"]))
         else:
-            db.run("INSERT INTO programs(user_id,title,description,html,shared,created_at,updated_at) "
-                   "VALUES(?,?,?,?,1,?,?)", (admin["id"], title, desc, page, now, now))
+            db.run("INSERT INTO programs(user_id,title,description,html,shared,created_at,updated_at,domain) "
+                   "VALUES(?,?,?,?,1,?,?,?)", (admin["id"], title, desc, page, now, now, dom))
         db.set_setting(flag, True)
+    seed_posts_once(admin["id"])
     return True
 
 

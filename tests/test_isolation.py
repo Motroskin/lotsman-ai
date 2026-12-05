@@ -149,3 +149,27 @@ def test_rail_content_is_separate(users):
     assert users["rail"].get("/api/boards/examples").json() == [] or all("Dynagas" not in e["title"] for e in users["rail"].get("/api/boards/examples").json())
     nodes = users["rail"].get("/api/map/rail-sea-nodes").json()["nodes"]
     assert nodes and all(n["source_url"].startswith("https://") for n in nodes)
+
+
+def test_rail_starter_content(users):
+    rail, sea = users["rail"], users["sea"]
+    slugs = {b["slug"] for b in rail.get("/api/programs").json()["builtin"]}
+    assert {"wagons", "delay"} <= slugs
+    assert rail.get("/run/builtin/wagons").status_code == 200
+    assert sea.get("/run/builtin/wagons").status_code == 404   # ж/д инструмент закрыт в «Море»
+    assert rail.get("/run/builtin/voyage").status_code == 404  # морской — закрыт в «Ж/д»
+    ex = {e["slug"] for e in rail.get("/api/boards/examples").json()}
+    assert "east-polygon" in ex and "dynagas" not in ex
+    assert "east-polygon" not in {e["slug"] for e in sea.get("/api/boards/examples").json()}
+    r = rail.post("/api/boards/examples/east-polygon")
+    assert r.status_code == 200
+    assert sea.get(f"/api/boards/{r.json()['id']}").status_code == 404
+
+
+def test_example_cards_have_sources():
+    import json
+    from pathlib import Path
+    d = json.loads((Path(__file__).parent.parent / "app" / "scen_seed" / "east_polygon.json").read_text(encoding="utf-8"))
+    for c in d["data"]["cards"]:
+        if c["kind"] == "evidence":
+            assert c.get("source_url", "").startswith("https://"), c["id"]

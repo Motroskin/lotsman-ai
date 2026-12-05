@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Стык «вагон — склад — судно»</title>
+<style>
+:root{--n:#1F3864;--l:#8EAADB;--b:#dde3ee;--m:#667189;--s:#eef2f9;--a:#d9a441;--r:#b3261e}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1b2433;background:#f4f6fa}
+.wrap{padding:16px;max-width:1240px;margin:auto;display:grid;gap:14px}
+.card{background:#fff;border:1px solid var(--b);border-radius:12px;padding:14px}
+h2{font-size:15px;color:var(--n);margin:0 0 10px}h3{font-size:13px;color:var(--m);margin:12px 0 6px;font-weight:600}
+.top{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
+label{font-size:13px;color:var(--m)}input{width:100%;padding:6px 8px;border:1px solid var(--b);border-radius:7px;font:inherit;margin-top:3px}
+.kpi{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}.kpi div{background:var(--s);border-radius:10px;padding:10px}.kpi b{display:block;font-size:22px;color:var(--n)}.kpi small{color:var(--m)}
+.kpi .bad b{color:var(--r)}
+button{background:var(--n);color:#fff;border:0;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}button.g{background:#fff;color:var(--n);border:1px solid var(--b)}
+.f{font-size:12.5px;color:var(--m);background:#fbfcfe;border-left:3px solid var(--l);padding:8px 10px;white-space:pre-wrap}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 6px;border-bottom:1px solid var(--b);text-align:right}th{color:var(--n);background:var(--s)}td:first-child,th:first-child{text-align:left}
+</style></head><body><div class="wrap">
+<div class="card"><h2>Стык «вагон — склад — судно»: накопление партии у порта</h2>
+<div class="f">Имитация по суткам: вагоны подходят к терминалу, выгружаются на склад, судно встаёт под погрузку и ждёт, пока накопится партия. Модель показывает, где теряется время: в очереди вагонов на подходах или у судна под погрузкой. Все значения — пример, замените своими. Расчёт идёт в браузере.</div>
+<h3>Железная дорога</h3><div class="top">
+<label>Подход вагонов, ваг/сут (в среднем)<input id="arr" type="number" value="190"></label>
+<label>Неравномерность подхода, ±%<input id="irr" type="number" value="30"></label>
+<label>Статнагрузка, т/ваг<input id="q" type="number" value="69"></label>
+<label>Мощность выгрузки, ваг/сут<input id="unl" type="number" value="210"></label>
+</div>
+<h3>Склад и флот</h3><div class="top">
+<label>Ёмкость склада, т<input id="cap" type="number" value="300000"></label>
+<label>Начальный запас, т<input id="st0" type="number" value="60000"></label>
+<label>Партия на судно, т<input id="lot" type="number" value="75000"></label>
+<label>Норма погрузки судна, т/сут<input id="ld" type="number" value="25000"></label>
+<label>Интервал судозаходов, сут<input id="gap" type="number" value="5.5" step="0.5"></label>
+<label>Горизонт, сут<input id="hor" type="number" value="90"></label>
+<label>Ставка простоя вагона, руб./ваг-сут (необязательно)<input id="wr" type="number" value="0"></label>
+<label>Ставка простоя судна, $/сут (необязательно)<input id="vr" type="number" value="0"></label>
+</div>
+<p><button id="run">Пересчитать</button> <button class="g" id="seed">Другой вариант неравномерности</button></p></div>
+<div class="card"><h2>Итог за горизонт</h2><div class="kpi" id="kpi"></div></div>
+<div class="card"><h2>Склад и очередь вагонов по суткам</h2><div id="ch"></div></div>
+<div class="card"><h2>Суда</h2><div id="ships" style="overflow-x:auto"></div></div>
+<div class="f">Как устроена модель (шаг — сутки):
+1. Подходят вагоны: среднее × (1 ± неравномерность), случайно, но воспроизводимо (кнопка меняет вариант).
+2. Выгрузка: не больше мощности, не больше очереди и не больше свободного места на складе. Остальные вагоны ждут — это вагоно-сутки простоя.
+3. Суда приходят с заданным интервалом и встают в очередь к одному причалу. Судно грузится не быстрее нормы и не больше, чем есть на складе; уходит, набрав партию.
+4. Ожидание судна = сутки у терминала сверх «чистой» погрузки (партия / норма).
+Что смотреть: если растёт очередь вагонов — узкое место выгрузка или склад (склад полон, суда не успевают). Если ждут суда — не хватает подхода по железной дороге.
+Модель для оценки, а не для оперативного плана: одна номенклатура, один причал, без погоды и окон.</div>
+</div>
+<script>
+const $=id=>document.getElementById(id), fmt=(x,d=0)=>(isFinite(x)?x:0).toLocaleString('ru-RU',{maximumFractionDigits:d,minimumFractionDigits:d});
+let seed=7;
+function rnd(){seed=(seed*16807)%2147483647;return (seed-1)/2147483646}
+function run(){
+  const P=Object.fromEntries(['arr','irr','q','unl','cap','st0','lot','ld','gap','hor','wr','vr'].map(k=>[k,+$(k).value||0]));
+  seed=P._s||seedBase;
+  const H=Math.max(10,Math.min(365,Math.round(P.hor)));
+  let stock=Math.min(P.st0,P.cap),queue=0,wagonDays=0,arrived=0,unloaded=0;
+  const ships=[],days=[];let nextShip=0,id=1,berth=null,waiting=[];
+  for(let d=0;d<H;d++){
+    const a=Math.max(0,Math.round(P.arr*(1+P.irr/100*(2*rnd()-1))));arrived+=a;queue+=a;
+    const free=Math.max(0,P.cap-stock),byStock=P.q>0?Math.floor(free/P.q):0;
+    const u=Math.min(queue,P.unl,byStock);queue-=u;unloaded+=u;stock+=u*P.q;
+    while(nextShip<=d+1e-9){waiting.push({id:id++,arr:nextShip,got:0,start:null,end:null});nextShip+=P.gap||1e9}
+    if(!berth&&waiting.length){berth=waiting.shift();berth.start=d}
+    if(berth){const take=Math.min(P.ld,stock,P.lot-berth.got);berth.got+=take;stock-=take;
+      if(berth.got>=P.lot-1e-6){berth.end=d+1;ships.push(berth);berth=null;if(waiting.length){berth=waiting.shift();berth.start=d+1}}}
+    wagonDays+=queue;
+    days.push({d,stock,queue,a,u});
+  }
+  const pure=P.ld>0?P.lot/P.ld:0;
+  ships.forEach(s=>{s.total=s.end-s.arr;s.idle=Math.max(0,s.total-pure)});
+  const open=[berth,...waiting].filter(Boolean);
+  const idle=ships.reduce((a,s)=>a+s.idle,0),avgIdle=ships.length?idle/ships.length:0,maxQ=Math.max(...days.map(x=>x.queue)),maxSt=Math.max(...days.map(x=>x.stock));
+  const k=(t,v,bad)=>`<div class="${bad?'bad':''}"><small>${t}</small><b>${v}</b></div>`;
+  $('kpi').innerHTML=k('Судов отгружено',fmt(ships.length))+k('Отгружено, т',fmt(ships.length*P.lot))+k('Подошло вагонов',fmt(arrived))+
+    k('Вагоно-сутки ожидания выгрузки',fmt(wagonDays),wagonDays>arrived*0.5)+k('Наибольшая очередь вагонов',fmt(maxQ),maxQ>P.unl)+
+    k('Среднее ожидание судна, сут',fmt(avgIdle,1),avgIdle>1)+k('Максимум склада, % ёмкости',fmt(P.cap?maxSt/P.cap*100:0),maxSt>=P.cap*0.98)+
+    k('Судов не успели отгрузить',fmt(open.length),open.length>1)+
+    (P.wr?k('Простой вагонов, руб.',fmt(wagonDays*P.wr)):'')+(P.vr?k('Простой судов, $',fmt(idle*P.vr)):'');
+  // график
+  const W=1180,Hh=260,L=56,R=56,T=18,B=30,maxS=Math.max(P.cap,1),mq=Math.max(1,maxQ);
+  const X=d=>L+d/(H-1)*(W-L-R),Ys=v=>Hh-B-v/maxS*(Hh-T-B),Yq=v=>Hh-B-v/mq*(Hh-T-B);
+  let s=`<svg viewBox="0 0 ${W} ${Hh}" width="100%"><line x1="${L}" y1="${Hh-B}" x2="${W-R}" y2="${Hh-B}" stroke="#dde3ee"/>`;
+  s+=`<line x1="${L}" y1="${Ys(P.cap)}" x2="${W-R}" y2="${Ys(P.cap)}" stroke="#b3261e" stroke-dasharray="4 4"/><text x="${(L+W-R)/2}" y="${Ys(P.cap)-4}" font-size="11" fill="#b3261e" text-anchor="middle">ёмкость склада</text>`;
+  ships.forEach(sh=>s+=`<rect x="${X(sh.start)}" y="${T}" width="${Math.max(1,X(sh.end)-X(sh.start))}" height="${Hh-T-B}" fill="#d9a441" opacity=".12"><title>Судно №${sh.id}: погрузка ${fmt(sh.start)}–${fmt(sh.end)} сут</title></rect>`);
+  s+=`<polyline fill="none" stroke="#1F3864" stroke-width="2" points="${days.map(x=>X(x.d)+','+Ys(x.stock)).join(' ')}"/>`;
+  s+=`<polyline fill="none" stroke="#b3261e" stroke-width="1.6" points="${days.map(x=>X(x.d)+','+Yq(x.queue)).join(' ')}"/>`;
+  for(let i=0;i<=4;i++){const v=maxS*i/4;s+=`<text x="${L-6}" y="${Ys(v)+4}" font-size="10.5" text-anchor="end" fill="#1F3864">${fmt(v/1000)}</text>`;
+    s+=`<text x="${W-R+6}" y="${Yq(mq*i/4)+4}" font-size="10.5" fill="#b3261e">${fmt(mq*i/4)}</text>`}
+  for(let d=0;d<H;d+=10)s+=`<text x="${X(d)}" y="${Hh-B+16}" font-size="10.5" text-anchor="middle" fill="#667189">${d}</text>`;
+  s+=`<text x="${L}" y="12" font-size="11" fill="#1F3864">склад, тыс. т</text><text x="${W-R}" y="12" font-size="11" fill="#b3261e" text-anchor="end">очередь вагонов</text></svg>`;
+  $('ch').innerHTML=s;
+  $('ships').innerHTML=ships.length?`<table><tr><th>Судно</th><th>Пришло, сут</th><th>Начало погрузки</th><th>Ушло</th><th>У терминала, сут</th><th>Ожидание сверх погрузки, сут</th></tr>`+
+    ships.map(x=>`<tr><td>№${x.id}</td><td>${fmt(x.arr,1)}</td><td>${fmt(x.start)}</td><td>${fmt(x.end)}</td><td>${fmt(x.total,1)}</td><td style="color:${x.idle>1?'#b3261e':'inherit'}">${fmt(x.idle,1)}</td></tr>`).join('')+'</table>':'<p>За горизонт ни одно судно не набрало партию — проверьте подход вагонов и норму погрузки.</p>';
+}
+let seedBase=7;
+$('run').onclick=run;$('seed').onclick=()=>{seedBase=Math.floor(Math.random()*1e6)+1;run()};
+document.querySelectorAll('input').forEach(i=>i.addEventListener('change',run));
+run();
+</script></body></html>
