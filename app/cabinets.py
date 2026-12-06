@@ -46,6 +46,15 @@ def make_deps(current_user):
 #   admin   — администрирование обоих кабинетов, зависимость admin_user;
 #   public  — без входа.
 ROUTE_POLICY = {
+    # рабочее пространство: данные без ИИ, версии и шаблоны проектов, состояние, поиск
+    "/api/data": "cabinet", "/api/data/table": "cabinet", "/api/data/{did}": "cabinet", "/api/data/{did}/stats": "cabinet",
+    "/api/data/{did}/all": "cabinet", "/api/data/{did}/download": "cabinet", "/api/data/run": "cabinet",
+    "/api/data/import-file": "cabinet", "/api/tool-state/{tool}": "cabinet", "/api/programs-templates": "cabinet",
+    "/api/programs/{pid}/versions": "cabinet", "/api/programs/{pid}/versions/{vid}": "cabinet",
+    "/api/programs/{pid}/versions/{vid}/restore": "cabinet", "/api/builtin/{slug}/source": "cabinet",
+    "/api/programs-preview": "cabinet", "/run/preview/{tok}": "cabinet", "/api/builtin/{slug}/copy": "cabinet", "/api/search": "cabinet",
+    "/api/admin/source": "admin", "/api/admin/source/file": "admin", "/api/admin/prompts": "admin",
+    "/api/admin/prompts/{key}": "admin",
     "/api/state": "public", "/api/setup": "public", "/api/register": "public", "/api/login": "public",
     "/api/logout": "public", "/healthz": "public", "/{path:path}": "public",
     "/api/password": "account", "/api/me": "account", "/api/me/cabinets": "account", "/api/me/last-cabinet": "account",

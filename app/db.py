@@ -132,6 +132,20 @@ CREATE TABLE IF NOT EXISTS regs (
   id INTEGER PRIMARY KEY, cat TEXT NOT NULL, title TEXT NOT NULL, issuer TEXT, ref TEXT, url TEXT,
   tags TEXT, summary TEXT, created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS datasets (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, domain TEXT NOT NULL DEFAULT 'sea',
+  name TEXT NOT NULL, filename TEXT, kind TEXT, sheet TEXT, rows INTEGER, cols INTEGER, columns TEXT,
+  size INTEGER, path TEXT NOT NULL, note TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS datasets_u ON datasets(user_id, domain, updated_at DESC);
+CREATE TABLE IF NOT EXISTS program_versions (
+  id INTEGER PRIMARY KEY, program_id INTEGER NOT NULL, html TEXT NOT NULL, note TEXT, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS program_versions_p ON program_versions(program_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS tool_state (
+  user_id INTEGER NOT NULL, domain TEXT NOT NULL, tool TEXT NOT NULL, data TEXT NOT NULL, updated_at REAL NOT NULL,
+  PRIMARY KEY (user_id, domain, tool)
+);
 CREATE TABLE IF NOT EXISTS kb_files (
   id INTEGER PRIMARY KEY,
   filename TEXT NOT NULL,

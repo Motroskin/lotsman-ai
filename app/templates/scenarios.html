@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="lotsman-title" content="Сравнение вариантов"><meta name="lotsman-desc" content="Несколько вариантов, общие показатели и веса — взвешенная оценка, лучший вариант и сравнение на графике.">
+<title>Сравнение вариантов</title>
+<style>
+  :root { --bg:#F3F5F7; --panel:#fff; --line:#E2E7EC; --ink:#0D1B2A; --ink2:#4A5D70; --navy:#173A66; --amber:#E9A23B; }
+  * { box-sizing:border-box }
+  body { margin:0; font:15px/1.5 system-ui, "Segoe UI", Arial, sans-serif; color:var(--ink); background:var(--bg); font-variant-numeric:tabular-nums }
+  main { max-width:1180px; margin:0 auto; padding:24px; display:grid; gap:14px }
+  h1 { font-size:22px; margin:0 }
+  .lead { color:var(--ink2); margin:2px 0 0 }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; overflow-x:auto }
+  table { border-collapse:collapse; font-size:14px; min-width:100% }
+  th, td { padding:5px 6px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap }
+  th:first-child, td:first-child { text-align:left }
+  th { color:var(--ink2); font-weight:500 }
+  input, select { font:inherit; padding:5px 7px; border:1px solid #CDD6DE; border-radius:6px; width:110px }
+  td:first-child input { width:220px }
+  button { font:inherit; background:#fff; color:var(--navy); border:1px solid #CDD6DE; border-radius:7px; padding:5px 11px; cursor:pointer }
+  .best { background:#FFF8EC }
+  .score { font-weight:600; color:var(--navy) }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Сравнение вариантов</h1><p class="lead">Показатели «меньше — лучше» (затраты, сроки) отмечены знаком ↓. Значения — пример.</p></header>
+  <section class="panel"><table id="tbl"></table>
+    <p><button id="addV">+ Вариант</button> <button id="addC">+ Показатель</button> <button id="csv">CSV</button></p></section>
+  <section class="panel"><b>Взвешенная оценка, 0–100</b><div id="chart"></div></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let M = {
+  crit: [{ name: "Затраты, млн $", w: 40, low: true }, { name: "Срок, сут", w: 30, low: true }, { name: "Надёжность, 1–10", w: 30, low: false }],
+  vars: [{ name: "Вариант А", v: [120, 35, 7] }, { name: "Вариант Б", v: [95, 42, 6] }, { name: "Вариант В", v: [140, 28, 9] }],
+};
+function scores() {
+  const W = M.crit.reduce((a, c) => a + (+c.w || 0), 0) || 1;
+  return M.vars.map(x => M.crit.reduce((s, c, j) => {
+    const col = M.vars.map(y => +y.v[j] || 0), lo = Math.min(...col), hi = Math.max(...col);
+    const n = hi > lo ? ((+x.v[j] || 0) - lo) / (hi - lo) : 1;
+    return s + (c.low ? 1 - n : n) * (+c.w || 0) / W * 100;
+  }, 0));
+}
+function render() {
+  const sc = scores(), best = sc.indexOf(Math.max(...sc));
+  $("tbl").innerHTML = `<tr><th>Вариант</th>${M.crit.map((c, j) => `<th><input data-c="${j}" value="${c.name}"><br>
+      вес <input data-w="${j}" type="number" value="${c.w}" style="width:60px">
+      <select data-l="${j}" style="width:62px"><option value="1" ${c.low ? "selected" : ""}>↓</option><option value="0" ${c.low ? "" : "selected"}>↑</option></select></th>`).join("")}<th>Оценка</th></tr>` +
+    M.vars.map((x, i) => `<tr class="${i === best ? "best" : ""}"><td><input data-n="${i}" value="${x.name}"></td>${x.v.map((v, j) =>
+      `<td><input data-v="${i},${j}" type="number" step="any" value="${v}"></td>`).join("")}<td class="score">${Lotsman.fmt(sc[i])}</td></tr>`).join("");
+  const W = 1000, rowH = 30;
+  $("chart").innerHTML = `<svg viewBox="0 0 ${W} ${M.vars.length * rowH + 6}" width="100%">${M.vars.map((x, i) => `
+    <text x="0" y="${i * rowH + 20}" font-size="13" fill="#4A5D70">${x.name.replace(/</g, "&lt;")}</text>
+    <rect x="200" y="${i * rowH + 7}" width="${sc[i] / 100 * 700}" height="17" rx="3" fill="${i === best ? "#E9A23B" : "#173A66"}"/>
+    <text x="${206 + sc[i] / 100 * 700}" y="${i * rowH + 20}" font-size="13">${Lotsman.fmt(sc[i])}</text>`).join("")}</svg>`;
+}
+document.addEventListener("change", e => {
+  const d = e.target.dataset;
+  if (d.c) M.crit[+d.c].name = e.target.value;
+  if (d.w) M.crit[+d.w].w = +e.target.value;
+  if (d.l) M.crit[+d.l].low = e.target.value === "1";
+  if (d.n) M.vars[+d.n].name = e.target.value;
+  if (d.v) { const [i, j] = d.v.split(","); M.vars[+i].v[+j] = +e.target.value; }
+  render(); Lotsman.state.save(M).catch(() => {});
+});
+$("addV").onclick = () => { M.vars.push({ name: "Новый вариант", v: M.crit.map(() => 0) }); render(); };
+$("addC").onclick = () => { M.crit.push({ name: "Показатель", w: 10, low: false }); M.vars.forEach(x => x.v.push(0)); render(); };
+$("csv").onclick = () => { const sc = scores(); Lotsman.download("varianty.csv", Lotsman.csv(M.vars.map((x, i) => [x.name, ...x.v, sc[i].toFixed(1)]), ["Вариант", ...M.crit.map(c => c.name), "Оценка"]), "text/csv"); };
+(async () => { try { const s = await Lotsman.state.load(); if (s && s.crit) M = s; } catch (_) {} render(); })();
+</script>
+</body></html>

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="lotsman-title" content="Чистый лист"><meta name="lotsman-desc" content="Пустая страница со стилями Лоцмана и примером работы с данными и состоянием.">
+<title>Новый проект</title>
+<style>
+  :root { --bg:#F3F5F7; --panel:#fff; --line:#E2E7EC; --ink:#0D1B2A; --ink2:#4A5D70; --navy:#173A66; --amber:#E9A23B; --red:#C8473D; --green:#2A9165; }
+  * { box-sizing: border-box }
+  body { margin:0; font:15px/1.5 system-ui, "Segoe UI", Arial, sans-serif; color:var(--ink); background:var(--bg); font-variant-numeric:tabular-nums }
+  main { max-width:960px; margin:0 auto; padding:24px }
+  h1 { font-size:22px; margin:0 0 4px; letter-spacing:-.01em }
+  p.lead { color:var(--ink2); margin:0 0 20px }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:14px }
+  button { font:inherit; background:var(--navy); color:#fff; border:0; border-radius:7px; padding:7px 14px; cursor:pointer }
+  pre { background:#0A1A2A; color:#E8EEF4; padding:12px; border-radius:8px; overflow:auto; font-size:13px }
+</style>
+</head>
+<body>
+<main>
+  <h1>Новый проект</h1>
+  <p class="lead">Отредактируйте код слева — превью обновится. Ctrl+S сохраняет.</p>
+
+  <div class="panel">
+    <b>Ваши таблицы из раздела «Данные»</b>
+    <p>Проект видит их только с вашего разрешения. В ИИ данные не уходят.</p>
+    <button id="list">Показать таблицы</button>
+    <pre id="out" hidden></pre>
+  </div>
+</main>
+<script>
+// Lotsman — мост к платформе: Lotsman.data.list(), .get(name), .objects(name), .save(name, rows),
+// Lotsman.state.load() / .save(obj), Lotsman.csv(rows), Lotsman.download(name, text), Lotsman.fmt(x, digits)
+document.getElementById("list").onclick = async () => {
+  const out = document.getElementById("out");
+  out.hidden = false;
+  try {
+    const tables = await Lotsman.data.list();
+    out.textContent = tables.length
+      ? tables.map(t => `${t.name}: ${t.rows} строк; столбцы — ${t.columns.map(c => c.name).join(", ")}`).join("\n")
+      : "Таблиц пока нет. Загрузите CSV или Excel в разделе «Данные».";
+  } catch (e) { out.textContent = e.message; }
+};
+</script>
+</body></html>

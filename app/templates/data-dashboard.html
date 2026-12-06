@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="lotsman-title" content="Сводка по таблице"><meta name="lotsman-desc" content="Выберите таблицу из «Данных», группировку и показатель — получите сводку, график и выгрузку. Данные остаются на сервере.">
+<title>Сводка по таблице</title>
+<style>
+  :root { --bg:#F3F5F7; --panel:#fff; --line:#E2E7EC; --ink:#0D1B2A; --ink2:#4A5D70; --navy:#173A66; --amber:#E9A23B; --red:#C8473D; }
+  * { box-sizing:border-box }
+  body { margin:0; font:15px/1.5 system-ui, "Segoe UI", Arial, sans-serif; color:var(--ink); background:var(--bg); font-variant-numeric:tabular-nums }
+  main { max-width:1180px; margin:0 auto; padding:24px; display:grid; gap:14px }
+  h1 { font-size:22px; margin:0 }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px }
+  .ctl { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end }
+  label { font-size:13px; color:var(--ink2); display:flex; flex-direction:column; gap:4px; min-width:180px }
+  select, button { font:inherit; padding:7px 10px; border:1px solid #CDD6DE; border-radius:7px; background:#fff }
+  button { color:var(--navy); cursor:pointer }
+  button.primary { background:var(--navy); color:#fff; border-color:var(--navy) }
+  table { width:100%; border-collapse:collapse; font-size:14px }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:right }
+  th:first-child, td:first-child { text-align:left }
+  th { color:var(--ink2); font-weight:500; cursor:pointer }
+  .msg { color:var(--ink2) }
+  .err { color:var(--red) }
+</style>
+</head>
+<body>
+<main>
+  <h1>Сводка по таблице</h1>
+  <section class="panel ctl">
+    <label>Таблица<select id="ds"></select></label>
+    <label>Группировать по<select id="by"></select></label>
+    <label>Показатель<select id="val"></select></label>
+    <label>Действие<select id="agg">
+      <option value="sum">Сумма</option><option value="mean">Среднее</option>
+      <option value="count">Количество</option><option value="max">Максимум</option><option value="min">Минимум</option>
+    </select></label>
+    <button class="primary" id="save">Сохранить сводку в «Данные»</button>
+    <button id="csv">CSV</button>
+  </section>
+  <section class="panel" id="chart"><p class="msg">Загружаю список таблиц…</p></section>
+  <section class="panel"><table id="tbl"></table></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let tables = [], data = null, result = [], state = {};
+
+function opts(sel, items, cur) {
+  sel.innerHTML = items.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? "selected" : ""}>${l}</option>`).join("");
+}
+function group() {
+  const by = +$("by").value, val = +$("val").value, agg = $("agg").value, g = new Map();
+  for (const r of data.rows) {
+    const k = r[by] == null ? "(пусто)" : String(r[by]);
+    const x = r[val];
+    if (!g.has(k)) g.set(k, []);
+    if (agg === "count" ? true : typeof x === "number") g.get(k).push(x);
+  }
+  const f = { sum: a => a.reduce((s, x) => s + x, 0), mean: a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0,
+    count: a => a.length, max: a => a.length ? Math.max(...a) : 0, min: a => a.length ? Math.min(...a) : 0 }[agg];
+  result = [...g].map(([k, a]) => [k, f(a)]).sort((a, b) => b[1] - a[1]);
+}
+function render() {
+  if (!data) return;
+  group();
+  const top = result.slice(0, 20), mx = Math.max(1e-9, ...top.map(r => Math.abs(r[1])));
+  const H = top.length * 26 + 10;
+  $("chart").innerHTML = `<svg viewBox="0 0 1000 ${H}" width="100%">${top.map(([k, x], i) => `
+    <text x="0" y="${i * 26 + 18}" font-size="13" fill="#4A5D70">${k.replace(/</g, "&lt;").slice(0, 32)}</text>
+    <rect x="260" y="${i * 26 + 6}" width="${Math.abs(x) / mx * 620}" height="16" rx="3" fill="${i ? "#173A66" : "#E9A23B"}"/>
+    <text x="${266 + Math.abs(x) / mx * 620}" y="${i * 26 + 18}" font-size="13">${Lotsman.fmt(x)}</text>`).join("")}</svg>`
+    + (result.length > 20 ? `<p class="msg">Показаны 20 из ${result.length} групп — полная сводка в таблице ниже.</p>` : "");
+  const c = data.columns;
+  $("tbl").innerHTML = `<tr><th>${c[+$("by").value].name}</th><th>${$("agg").selectedOptions[0].text}: ${c[+$("val").value].name}</th></tr>` +
+    result.map(([k, x]) => `<tr><td>${k.replace(/</g, "&lt;")}</td><td>${Lotsman.fmt(x, 2)}</td></tr>`).join("");
+  state = { ds: $("ds").value, by: $("by").value, val: $("val").value, agg: $("agg").value };
+  Lotsman.state.save(state).catch(() => {});
+}
+async function load(name) {
+  $("chart").innerHTML = '<p class="msg">Загружаю таблицу…</p>';
+  data = await Lotsman.data.get(name);
+  const all = data.columns.map((c, i) => [i, c.name]);
+  const nums = data.columns.map((c, i) => [i, c.name, c.type]).filter(c => c[2] === "number").map(c => [c[0], c[1]]);
+  const texts = data.columns.map((c, i) => [i, c.name, c.type]).filter(c => c[2] !== "number").map(c => [c[0], c[1]]);
+  opts($("by"), texts.length ? texts : all, state.by ?? (texts[0] || all[0])[0]);
+  opts($("val"), nums.length ? nums : all, state.val ?? (nums[0] || all[0])[0]);
+  render();
+}
+["by", "val", "agg"].forEach(id => $(id).onchange = render);
+$("ds").onchange = () => { state = {}; load($("ds").value); };
+$("save").onclick = async () => {
+  const name = `Сводка — ${$("ds").value}`;
+  try { await Lotsman.data.save(name, result, [data.columns[+$("by").value].name, $("agg").selectedOptions[0].text]); $("save").textContent = "Сохранено"; }
+  catch (e) { alert(e.message); }
+};
+$("csv").onclick = () => Lotsman.download("svodka.csv", Lotsman.csv(result, ["Группа", "Значение"]), "text/csv");
+(async () => {
+  try {
+    state = (await Lotsman.state.load().catch(() => null)) || {};
+    tables = await Lotsman.data.list();
+    if (!tables.length) { $("chart").innerHTML = '<p class="msg">Таблиц пока нет. Загрузите CSV или Excel в разделе «Данные».</p>'; return; }
+    opts($("ds"), tables.map(t => [t.name, `${t.name} (${t.rows} строк)`]), state.ds || tables[0].name);
+    await load($("ds").value);
+  } catch (e) { $("chart").innerHTML = `<p class="err">${e.message}</p>`; }
+})();
+</script>
+</body></html>

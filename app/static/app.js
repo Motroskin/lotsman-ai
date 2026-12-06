@@ -26,12 +26,6 @@ async function switchCab(c) {
   api("/api/me/last-cabinet", { method: "PUT", body: { cab: c } }).catch(() => {});
   await refreshMe(); renderShell(); go("#/home");
 }
-function cabSwitch() {
-  const cs = userCabs();
-  if (cs.length < 2) return isRail() ? h("span", { class: "cabtag" }, CAB_NAMES.rail) : null;
-  return h("div", { class: "cabsw", role: "group", "aria-label": "Кабинет" }, ...cs.map(c =>
-    h("button", { class: c === S.cab ? "on" : "", "aria-pressed": String(c === S.cab), title: "Кабинет «" + CAB_NAMES[c] + "»", onclick: () => switchCab(c) }, CAB_NAMES[c])));
-}
 const RAIL_TX = {
   ideas: [
     ["Парк вагонов под план", "Хочу программу, которая считает, сколько вагонов нужно под план перевозки: объём в месяц, плечо, оборот вагона, простой у порта. Задай вопросы, что нужно учесть"],
@@ -46,7 +40,7 @@ const RAIL_TX = {
   homePh: "Например: сколько полувагонов нужно под 3 млн т угля в год до Усть-Луги?",
   homeSub: "Опишите её словами — Лоцман уточнит данные, посчитает парк, оборот и вагоно-сутки и, если нужно, соберёт программу.",
   mapCap: "Железные дороги, перевалки ж/д–море, порты",
-  emptyP: "Лоцман задаст вопросы, подсветит нюансы и посчитает парк, оборот вагона и вагоно-сутки — или соберёт под задачу программу. Программы сохраняются в «Проектах» кабинета «Ж/д»: их можно дорабатывать словами, запускать, выгружать и публиковать. Цифры без источника Лоцман не придумывает и попросит данные.",
+  emptyP: "Лоцман уточнит данные, посчитает парк, оборот и вагоно-сутки на сервере или соберёт прибор. Цифры без источника не придумывает.",
   scenEx: [
     "Хватит ли пропускной способности Восточного полигона под рост экспорта угля к 2030 году?",
     "Что будет с контейнерным транзитом Китай — Европа, если ограничат проход через один из погранпереходов?",
@@ -58,7 +52,7 @@ const RAIL_TX = {
   lgHello: "Разберу норму Устава ЖДТ, правила перевозок, тарифный вопрос или условия СМГС, проверю действующую редакцию по официальным источникам и помогу составить претензию. Можно приложить договор в PDF или DOCX.",
   lgPh: "Вопрос юристу: «Как считать пени за просрочку, если вагон переадресовали в пути?»",
   newsP: "Железнодорожные издания России и мира в одной ленте. ",
-  kbP: "Методики железнодорожной логистики и опыт, которым делятся пользователи. Ассистент опирается на оба раздела.",
+  kbP: "Методики и опыт пользователей. Ассистент опирается на них в ответах.",
   kbSearchPh: "Поиск: оборот вагона, тариф, погранпереход",
   tagsPh: "через запятую: вагоны, тариф, перевалка",
 };
@@ -141,7 +135,8 @@ function md(text) {
 if (window.DOMPurify) DOMPurify.addHook("afterSanitizeAttributes", n => {
   if (n.tagName === "A") { n.setAttribute("target", "_blank"); n.setAttribute("rel", "noopener noreferrer"); if (n.getAttribute("href")) n.setAttribute("href", cq(n.getAttribute("href"))); }
   if (n.tagName === "IMG" && n.getAttribute("src")) n.setAttribute("src", cq(n.getAttribute("src"))); });
-function toast(msg, bad) { const t = h("div", { class: "toast" + (bad ? " bad" : "") }, msg); document.body.append(t); setTimeout(() => t.remove(), 3500); }
+function toast(msg, bad) { let box = document.querySelector(".toasts"); if (!box) { box = h("div", { class: "toasts", role: "status", "aria-live": "polite" }); document.body.append(box); }
+  const t = h("div", { class: "toast" + (bad ? " bad" : "") }, msg); box.append(t); setTimeout(() => t.remove(), bad ? 6000 : 3500); return t; }
 function fmtDate(ts) { return new Date(ts * 1000).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric" }); }
 function fmtWhen(ts) {
   const d = new Date(ts * 1000), now = new Date();
@@ -153,7 +148,6 @@ function fmtWhen(ts) {
 }
 function usd(x) { return "$" + (x || 0).toFixed(x < 1 ? 3 : 2); }
 function nf(x, d = 0) { return (x || 0).toLocaleString("ru-RU", { maximumFractionDigits: d, minimumFractionDigits: d }); }
-function confirmDel() { return window.confirm("Удалить безвозвратно?"); }
 function modal(title, body, actions) {
   const bg = h("div", { class: "modal-bg", onclick: e => { if (e.target === bg) bg.remove(); } },
     h("div", { class: "modal", role: "dialog" }, h("h3", {}, title), body, h("div", { class: "row", style: "justify-content:flex-end;margin-top:16px" }, actions(() => bg.remove()))));
@@ -208,13 +202,14 @@ function renderLanding(st, mode) {
     h("section", { class: "lsec" },
       h("h2", {}, "Что внутри"),
       h("div", { class: "feats" },
-        h("div", {}, h("b", {}, "Ассистент-программист"), h("p", {}, "Перевалки, гружёные и балластные плечи, записки для руководства с графиками и картинками.")),
-        h("div", {}, h("b", {}, "Проекты"), h("p", {}, "Флотометры, симуляторы, планировщики. Лоцман сначала ищет готовую программу и дорабатывает её, а не пишет с нуля.")),
-        h("div", {}, h("b", {}, "Карта"), h("p", {}, "Терминалы СПГ, узкие места, морские маршруты с расстоянием и временем в пути, живые суда по AIS.")),
-        h("div", {}, h("b", {}, "Новости и знания"), h("p", {}, "Ведущие отраслевые издания в одной ленте, база методик и опыт, которым делятся пользователи.")),
-        h("div", {}, h("b", {}, "Два кабинета: Море и Ж/д"), h("p", {}, "У каждого свои проекты, карта, новости и регламенты. Основной кабинет выбирается при регистрации, второй включается в настройках.")))),
-    h("footer", { class: "lfoot" }, h("div", { class: "lsec" },
-      h("span", {}, "Лоцман работает с открытыми данными и обезличенными подходами."), h("span", {}, "Бесплатно, с месячным лимитом на запросы к ИИ."))));
+        h("div", {}, h("b", {}, "Ассистент"), h("p", {}, "Разбирает рейсы, флот и перевалку, считает кодом на сервере, пишет записки с графиками.")),
+        h("div", {}, h("b", {}, "Проекты с кодом"), h("p", {}, "Приборы из шаблонов или по описанию. Код открыт: правьте сами, смотрите превью, откатывайтесь к версиям.")),
+        h("div", {}, h("b", {}, "Данные без ИИ"), h("p", {}, "Загрузите CSV или Excel: таблицы остаются на сервере Лоцмана, считаются на Python и не уходят в ИИ.")),
+        h("div", {}, h("b", {}, "Карта"), h("p", {}, "Терминалы СПГ, узкие места, маршруты с расстоянием и временем, живые суда, ж/д и перевалки.")),
+        h("div", {}, h("b", {}, "Регламенты и новости"), h("p", {}, "Нормы со ссылками на первоисточники, юрист, отраслевая лента и база методик.")),
+        h("div", {}, h("b", {}, "Два кабинета: Море и Ж/д"), h("p", {}, "У каждого свои проекты, данные, карта и разделы. Второй включается в настройках.")))),
+      h("footer", { class: "lfoot" }, h("div", { class: "lsec" },
+      h("span", {}, "Справки и регламенты — из открытых источников. Ваши таблицы не уходят в ИИ."), h("span", {}, "Бесплатно, с месячным лимитом на запросы к ИИ."))));
   $app.replaceChildren(page);
   fillAuth(card, st, mode);
   drawHeroMap();
@@ -252,7 +247,7 @@ function fillAuth(card, st, mode) {
   const sw = mode === "login" ? (st.registration_open ? h("p", { class: "switch" }, "Нет аккаунта? ", h("button", { class: "link", type: "button", onclick: () => fillAuth(card, st, "register") }, "Зарегистрироваться")) : h("p", { class: "switch" }, "Регистрация сейчас закрыта."))
     : mode === "register" ? h("p", { class: "switch" }, "Уже есть аккаунт? ", h("button", { class: "link", type: "button", onclick: () => fillAuth(card, st, "login") }, "Войти")) : null;
   card.replaceChildren(...[h("h2", {}, title), h("p", { class: "sub" }, sub), form, sw].filter(Boolean),
-    h("p", { class: "fine" }, "Платформа работает с открытыми данными и обезличенными подходами. Не загружайте коммерческую тайну. Пароль восстанавливает администратор."));
+    h("p", { class: "fine" }, "Таблицы из раздела «Данные» обрабатываются только на сервере Лоцмана и не передаются ИИ. Документы, приложенные к чату, уходят в ИИ — не прикладывайте к нему коммерческую тайну. Пароль восстанавливает администратор."));
   setTimeout(() => form.querySelector("input")?.focus(), 50);
 }
 /* Подложка «морская карта»: суша Natural Earth + сетка координат, без внешних тайлов */
@@ -330,56 +325,6 @@ async function routesMap(el, center, zoom, animate = true) {
 }
 function drawHeroMap() { dropBgMaps(); const el = document.getElementById("heromap"); if (el) routesMap(el, [28, 30], window.innerWidth > 900 ? 2.7 : 1.6); }
 
-/* ---------- каркас ---------- */
-const NAV = [["home", "Главная"], ["chat", "Ассистент"], ["tools", "Проекты"], ["map", "Карта"], ["scen", "Сценарии"], ["regs", "Регламенты"], ["news", "Новости"], ["knowledge", "Знания"]];
-let $main, $nav, $meter;
-function renderShell() {
-  dropBgMaps();
-  $meter = h("div", { class: "meter", title: "Месячный лимит на запросы к ИИ" });
-  const menu = h("div", { class: "menu", hidden: true });
-  const close = () => { menu.hidden = true; document.removeEventListener("click", outside); };
-  const outside = e => { if (!menu.parentNode.contains(e.target)) close(); };
-  const mi = (label, fn) => h("button", { onclick: () => { close(); fn(); } }, label);
-  menu.append(mi("Аккаунт", () => go("#/account")), ...(S.user.role === "admin" ? [mi("Админка", () => go("#/admin"))] : []), h("hr"),
-    mi("Выйти", async () => { await api("/api/logout", { method: "POST" }); S.user = null; S.tool = null; boot(); }));
-  const userBtn = h("button", { "aria-haspopup": "true", onclick: e => { e.stopPropagation(); menu.hidden = !menu.hidden; if (!menu.hidden) document.addEventListener("click", outside); } },
-    h("span", { class: "ava" }, (S.user.login || "?")[0]), h("span", {}, S.user.login));
-  $nav = h("nav", { class: "topnav", "aria-label": "Разделы" }, ...NAV.map(([id, label]) => h("button", { "data-id": id, onclick: () => go("#/" + id) }, label)));
-  $main = h("main", { class: "main" });
-  $app.replaceChildren(h("div", { class: "app" }, h("header", { class: "topbar" }, brand(() => go("#/home")), cabSwitch(), $nav, h("span", { class: "grow" }), $meter,
-    h("div", { class: "usermenu" }, userBtn, menu)), $main));
-  paintMeter();
-}
-function paintMeter() {
-  if (!$meter || !S.me) return;
-  const b = S.me.budget, p = Math.min(100, b.limit ? b.spent / b.limit * 100 : 100);
-  $meter.replaceChildren(`Лимит ИИ: ${usd(b.spent)} из ${usd(b.limit)}`, h("div", { class: "bar" }, h("i", { style: `width:${p}%` })));
-}
-function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
-window.addEventListener("hashchange", () => S.user && route());
-function route() {
-  const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
-  const parts = path.split("/"), v = parts[0] || "home";
-  $nav.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.id === v));
-  const qs = new URLSearchParams(query || "");
-  if (qs.get("t")) { const t = qs.get("t"); S.tool = { kind: t[0], id: t.slice(1) }; S.toolMax = false; }
-  if (BD.off) { BD.off(); BD.off = null; }
-  if (v !== "map" && worldMap) { worldMap.remove(); worldMap = null; clearInterval(aisTimer); }
-  dropBgMaps(); $wb = null; $list = null;
-  if (v === "home") return viewHome();
-  if (v === "chat") return viewAssistant(parts[1] ? +parts[1] : null);
-  if (v === "tools") return viewTools(parts[1]);
-  if (v === "map") return viewMap();
-  if (v === "news") return viewNews();
-  if (v === "scen") return parts[1] ? viewBoard(+parts[1]) : viewScenList();
-  if (v === "regs") return viewRegs(parts[1] ? decodeURIComponent(parts[1]) : null);
-  if (v === "knowledge") return viewKnowledge(parts[1] || "kb", parts[2] ? +parts[2] : null);
-  if (v === "account") return viewAccount();
-  if (v === "admin" && S.user.role === "admin") return viewAdmin();
-  go("#/home");
-}
-function pageWrap(...kids) { const w = h("div", { class: "wrap" }, ...kids); $main.replaceChildren(h("div", { class: "page" }, w)); return w; }
-
 /* ---------- главная после входа ---------- */
 const IDEAS = [
   ["Флотометр под план вывоза", "Хочу программу, которая считает, сколько судов и судосуток нужно под план вывоза с перевалкой через хаб. Задай вопросы, что нужно учесть"],
@@ -388,44 +333,6 @@ const IDEAS = [
   ["Записка с графиком", "Подготовь записку для руководства в Word с графиком: сравнение двух схем перевалки в судосутках. Сначала спроси исходные данные"],
 ];
 function askToChat(text) { S.prefill = text; S.autoSend = true; S.tool = null; go("#/chat"); }
-async function viewHome() {
-  const ta = h("textarea", { rows: 1, placeholder: ct("homePh", "Например: сколько судов нужно под 15 млн т в год с перевалкой в Мурманске?"), "aria-label": "Задача для Лоцмана",
-    oninput: autoGrow, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go1(); } } });
-  const go1 = () => { const t = ta.value.trim(); if (t) askToChat(t); else ta.focus(); };
-  const mapbg = h("div", { class: "mapbg", "aria-hidden": "true" });
-  const hour = new Date().getHours();
-  const hello = hour < 5 ? "Доброй ночи" : hour < 12 ? "Доброе утро" : hour < 18 ? "Добрый день" : "Добрый вечер";
-  const projects = h("div", { class: "gallery" }), chats = h("div", { class: "lines" }), news = h("div", { class: "lines" });
-  const mapcard = h("button", { class: "mapcard", onclick: () => go("#/map") }, h("div", { class: "m" }),
-    h("div", { class: "cap" }, h("b", {}, "Карта"), h("span", {}, ct("mapCap", "Терминалы СПГ, узкие места, маршруты и суда AIS"))));
-  const page = h("div", { class: "page" },
-    h("section", { class: "hero" }, mapbg, h("div", { class: "shade" }),
-      h("div", { class: "inner" },
-        h("h1", {}, `${hello}, ${S.user.login}. Какую задачу решаем?`),
-        h("p", { class: "sub" }, ct("homeSub", "Опишите её словами — Лоцман уточнит данные, посчитает в судосутках и, если нужно, соберёт программу.")),
-        h("div", { class: "ask" }, ta, h("button", { class: "send", "aria-label": "Отправить", onclick: go1 }, icon("send"))),
-        h("div", { class: "ideas" }, ...ct("ideas", IDEAS).map(([t, q]) => h("button", { onclick: () => { ta.value = q; autoGrow.call(ta); ta.focus(); } }, t))))),
-    h("div", { class: "wrap" }, h("div", { class: "homegrid" },
-      h("div", {}, h("div", { class: "section-title" }, "Мои проекты", h("button", { class: "more", onclick: () => go("#/tools") }, "Все проекты")), projects),
-      h("div", {}, h("div", { class: "section-title" }, "Последние диалоги", h("button", { class: "more", onclick: () => go("#/chat") }, "Новый диалог")), chats,
-        h("div", { class: "section-title" }, "Новости", h("button", { class: "more", onclick: () => go("#/news") }, "Вся лента")), news, mapcard))));
-  $main.replaceChildren(page);
-  if (!S.me.ai_ready) page.querySelector(".hero .sub").textContent = S.user.role === "admin" ? "ИИ ещё не подключён: укажите ключ OpenAI в админке (меню справа вверху)." : "ИИ ещё не подключён — администратор скоро всё настроит.";
-  routesMap(mapbg, [35, 40], window.innerWidth > 900 ? 2.6 : 1.5, false);
-  routesMap(mapcard.firstChild, [30, 40], 0.9, false);
-  const openIn = (kind, id) => () => go(`#/tools/${kind}${id}`);
-  api("/api/programs").then(d => {
-    const mine = d.mine.slice(0, 3).map(p => h("button", { class: "pcard", onclick: openIn("u", p.id) }, h("b", {}, p.title),
-      h("small", {}, (p.description || "").slice(0, 110)), h("small", { class: "when" }, "Изменён " + fmtDate(p.updated_at))));
-    const base = d.builtin.slice(0, Math.max(0, 3 - mine.length)).map(b => h("button", { class: "pcard", onclick: openIn("b", b.slug) }, h("b", {}, b.title), h("small", {}, b.description || ""), h("small", { class: "when" }, "Базовая программа")));
-    projects.replaceChildren(...mine, ...base, h("button", { class: "pcard new", onclick: () => askToChatPrefill("Нужна программа: ") }, h("b", {}, "Новый проект"), h("small", {}, "Опишите задачу в чате — Лоцман задаст вопросы и соберёт программу.")));
-  }).catch(() => {});
-  api("/api/conversations").then(rows => chats.replaceChildren(...(rows.length ? rows.slice(0, 5).map(c => h("a", { href: "#/chat/" + c.id }, c.title, h("small", {}, fmtWhen(c.updated_at))))
-    : [h("p", { class: "note" }, "Диалогов пока нет.")]))).catch(() => {});
-  api("/api/news?topic=&source=&q=").then(d => news.replaceChildren(...(d.items.length ? d.items.slice(0, 4).map(n => h("a", { href: n.link, target: "_blank", rel: "noopener noreferrer" }, n.title, h("small", {}, n.source + ", " + fmtWhen(n.published))))
-    : [h("p", { class: "note" }, "Лента собирается.")]))).catch(() => {});
-  ta.focus();
-}
 function askToChatPrefill(text) { S.prefill = text; S.autoSend = false; S.tool = null; go("#/chat"); }
 
 /* ---------- ассистент: список | чат | инструмент ---------- */
@@ -483,8 +390,8 @@ async function viewAssistant(convId) {
       scrollDown();
     } catch (e) { toast(e.message, true); go("#/chat"); }
   } else {
-    $msgs.append(h("div", { class: "empty" }, h("h3", {}, "Опишите техническую задачу"),
-      h("p", {}, ct("emptyP", "Лоцман задаст вопросы, подсветит нюансы и посчитает в судосутках — или соберёт под задачу программу. Программы сохраняются в «Проектах»: их можно дорабатывать словами, запускать, выгружать и публиковать для других. Цифры без источника Лоцман не придумывает и попросит данные.")),
+    $msgs.append(h("div", { class: "empty" }, h("h3", {}, "Опишите задачу"),
+      h("p", {}, ct("emptyP", "Лоцман уточнит данные, посчитает в судосутках на сервере или соберёт прибор. Цифры без источника не придумывает.")),
       h("div", { class: "starters" }, ...ct("starters", STARTERS).map(([t, s]) => h("button", { onclick: () => { $input.value = s; autoGrow.call($input); $input.focus(); } }, h("b", {}, t), s)))));
   }
   $input.focus();
@@ -498,7 +405,7 @@ async function loadDrawer() {
     let rows = []; try { rows = await api("/api/conversations"); } catch (_) {}
     $list.replaceChildren(...(rows.length ? rows.map(c => h("div", { class: "item" + (c.id === S.convId ? " on" : ""), onclick: () => go("#/chat/" + c.id) },
       h("span", { class: "t" }, c.title), h("button", { class: "x", title: "Удалить", "aria-label": "Удалить диалог", onclick: async e => {
-        e.stopPropagation(); if (!confirmDel()) return; await api("/api/conversations/" + c.id, { method: "DELETE" }); if (c.id === S.convId) go("#/chat"); else loadDrawer(); } }, "✕")))
+        e.stopPropagation(); if (!(await ask("Удалить?", "Это действие нельзя отменить."))) return; await api("/api/conversations/" + c.id, { method: "DELETE" }); if (c.id === S.convId) go("#/chat"); else loadDrawer(); } }, "✕")))
       : [h("p", { class: "note", style: "padding:8px 10px" }, "Диалогов пока нет.")]));
   } else {
     let d = { builtin: [], mine: [] }; try { d = await api("/api/programs"); } catch (_) {}
@@ -531,7 +438,7 @@ async function paintTool() {
   btns.push(h("button", { class: "iconbtn", title: S.toolMax ? "Вернуть чат" : "На весь экран", "aria-label": "Размер", onclick: () => { S.toolMax = !S.toolMax; paintTool(); } }, icon(S.toolMax ? "min" : "max")));
   btns.push(h("button", { class: "iconbtn", title: "Закрыть", "aria-label": "Закрыть инструмент", onclick: () => { S.tool = null; paintTool(); loadDrawer(); } }, icon("close")));
   $toolpane.replaceChildren(h("div", { class: "head" }, h("h3", {}, title), ...btns),
-    h("iframe", { src, sandbox: "allow-scripts allow-downloads allow-modals", title }));
+    toolFrame(t.kind, t.id, title));
   if (own) { $openNote.style.display = ""; $openNote.textContent = `Открыт проект «${title}». Напишите, что изменить, — Лоцман доработает его.`; }
   else $openNote.style.display = "none";
 }
@@ -549,7 +456,7 @@ function editMeta(p) {
   const t = h("input", { class: "inp", value: p.title }), d = h("textarea", { class: "inp", rows: 3 }, p.description || ""), sh = h("input", { type: "checkbox", checked: !!p.shared });
   modal("Свойства проекта", h("div", {}, h("label", { class: "field" }, h("span", {}, "Название"), t), h("label", { class: "field" }, h("span", {}, "Описание"), d),
     h("label", { class: "row" }, sh, "Опубликовать в библиотеке сообщества: другие смогут запускать и копировать, а Лоцман — предлагать как основу (без конфиденциальных данных)")),
-    close => [h("button", { class: "btn danger", onclick: async () => { if (!confirmDel()) return; await api("/api/programs/" + p.id, { method: "DELETE" }); close(); S.tool = null; paintTool(); loadDrawer(); if (location.hash.startsWith("#/tools")) go("#/tools"); } }, "Удалить"),
+    close => [h("button", { class: "btn danger", onclick: async () => { if (!(await ask("Удалить?", "Это действие нельзя отменить."))) return; await api("/api/programs/" + p.id, { method: "DELETE" }); close(); S.tool = null; paintTool(); loadDrawer(); if (location.hash.startsWith("#/tools")) go("#/tools"); } }, "Удалить"),
       h("span", { style: "flex:1" }), h("button", { class: "btn ghost", onclick: close }, "Отмена"),
       h("button", { class: "btn", onclick: async () => { await api("/api/programs/" + p.id, { method: "PUT", body: { title: t.value, description: d.value, shared: sh.checked } }); close(); paintTool(); loadDrawer(); if (location.hash.startsWith("#/tools/")) route(); } }, "Сохранить")]);
 }
@@ -633,92 +540,6 @@ async function send() {
   } catch (e) { status.remove(); bubble.append(h("div", { class: "err" }, e.message)); }
   if (status.isConnected) status.remove();
   S.busy = false; $send.disabled = false; loadDrawer();
-}
-
-/* ---------- песочница: проекты как живые приборы ---------- */
-const SBX = { tab: "all", q: "" };
-function sbxPreview(src, title) {
-  const box = h("div", { class: "sbx-shot" });
-  const fr = h("iframe", { src, title: "Предпросмотр: " + title, loading: "lazy", tabindex: "-1", "aria-hidden": "true", sandbox: "allow-scripts" });
-  box.append(fr, h("div", { class: "sbx-glass" }));
-  const fit = () => { const w = box.clientWidth || 360; fr.style.transform = `scale(${w / 1280})`; };
-  requestAnimationFrame(fit); new ResizeObserver(fit).observe(box);
-  return box;
-}
-async function viewTools(ref) {
-  if (ref) return viewProject(ref);
-  const listBox = h("div", { class: "sbx-grid" });
-  const ta = h("textarea", { rows: 1, placeholder: "Например: прибор, который по осадке и скорости показывает, успевает ли судно к окну погрузки", "aria-label": "Опишите программу",
-    oninput: autoGrow, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); build(); } } });
-  const build = () => { const t = ta.value.trim(); if (!t) return ta.focus(); askToChat("Нужна программа: " + t); };
-  const search = h("input", { class: "sbx-search", type: "search", placeholder: "Найти прибор", value: SBX.q, "aria-label": "Поиск по проектам",
-    oninput: e => { SBX.q = e.target.value.toLowerCase(); paint(); } });
-  const TABS = [["all", "Все"], ["mine", "Мои"], ["shared", "Сообщество"], ["builtin", "Базовые"]];
-  const tabs = h("div", { class: "sbx-tabs", role: "tablist" }, ...TABS.map(([k, l]) => h("button", { class: SBX.tab === k ? "on" : "", "data-k": k,
-    onclick: () => { SBX.tab = k; [...tabs.children].forEach(b => b.classList.toggle("on", b.dataset.k === k)); paint(); } }, l)));
-  const page = h("div", { class: "page sbx" },
-    h("section", { class: "sbx-head" }, h("div", { class: "sbx-inner" },
-      h("h1", {}, "Песочница"),
-      h("p", { class: "sbx-sub" }, "Здесь живут ваши приборы: калькуляторы, флотометры, симуляторы. Каждый работает прямо на странице — откройте, покрутите, доработайте словами."),
-      h("div", { class: "sbx-compose" }, h("span", { class: "sbx-prompt" }, "Собрать прибор"), ta, h("button", { class: "send", "aria-label": "Собрать", onclick: build }, icon("send"))))),
-    h("div", { class: "sbx-inner" }, h("div", { class: "sbx-bar" }, tabs, search), listBox));
-  $main.replaceChildren(page);
-  let d;
-  try { d = await api("/api/programs"); } catch (e) { listBox.replaceChildren(h("p", { class: "err" }, e.message)); return; }
-  const all = [
-    ...d.mine.map(p => ({ g: "mine", ref: "u" + p.id, title: p.title, desc: p.description, src: cq(`/run/program/${p.id}?v=${Math.round(p.updated_at)}`), meta: (p.shared ? "Опубликован · " : "Мой · ") + "изменён " + fmtDate(p.updated_at) })),
-    ...d.shared.map(p => ({ g: "shared", ref: "u" + p.id, title: p.title, desc: p.description, src: cq(`/run/program/${p.id}?v=${Math.round(p.updated_at)}`), meta: "Сообщество · " + p.author })),
-    ...d.builtin.map(b => ({ g: "builtin", ref: "b" + b.slug, title: b.title, desc: b.description, src: cq("/run/builtin/" + b.slug), meta: "Базовый прибор" })),
-  ];
-  function paint() {
-    const q = SBX.q.trim();
-    const rows = all.filter(x => (SBX.tab === "all" || x.g === SBX.tab) && (!q || (x.title + " " + (x.desc || "")).toLowerCase().includes(q)));
-    const tiles = rows.map(x => h("a", { class: "sbx-tile", href: "#/tools/" + x.ref },
-      sbxPreview(x.src, x.title),
-      h("div", { class: "sbx-cap" }, h("b", {}, x.title), h("p", {}, (x.desc || "").slice(0, 150)), h("small", {}, x.meta))));
-    const blank = h("button", { class: "sbx-tile sbx-new", onclick: () => ta.focus() },
-      h("div", { class: "sbx-shot sbx-blank" }, h("span", {}, "+")),
-      h("div", { class: "sbx-cap" }, h("b", {}, "Новый прибор"), h("p", {}, "Опишите задачу в строке сверху — Лоцман задаст вопросы и соберёт программу."), h("small", {}, "Сборка в чате с ассистентом")));
-    listBox.replaceChildren(...(SBX.tab === "all" || SBX.tab === "mine" ? [blank] : []), ...tiles,
-      ...(rows.length ? [] : [h("p", { class: "sbx-empty" }, q ? "По этому запросу приборов нет." : SBX.tab === "mine" ? "Своих приборов пока нет — соберите первый." : "Здесь пока пусто.")]));
-  }
-  paint();
-  ta.focus();
-}
-
-async function viewProject(ref) {
-  const kind = ref[0], id = ref.slice(1);
-  let p = null, title = BUILTIN_NAMES[id] || "Прибор", desc = "", src;
-  if (kind === "u") {
-    try { p = await api("/api/programs/" + id); } catch (e) { toast(e.message, true); return go("#/tools"); }
-    title = p.title; desc = p.description || ""; src = cq(`/run/program/${id}?v=${Math.round(p.updated_at)}`);
-  } else {
-    src = cq("/run/builtin/" + id);
-    try { const d = await api("/api/programs"); const b = d.builtin.find(x => x.slug === id); if (b) { title = b.title; desc = b.description || ""; } } catch (_) {}
-  }
-  const frame = h("iframe", { src, title, sandbox: "allow-scripts allow-downloads allow-modals" });
-  const openChat = () => { S.tool = { kind, id: String(id) }; S.toolMax = false; S.drawerTab = "tools"; go("#/chat"); };
-  const actions = [];
-  if (p && p.own) {
-    actions.push(h("button", { class: "btn amber block", onclick: openChat }, "Доработать словами"));
-    actions.push(h("button", { class: "btn onDark block", onclick: () => editMeta(p) }, p.shared ? "Название и публикация" : "Опубликовать или переименовать"));
-  } else if (p) {
-    actions.push(h("button", { class: "btn amber block", onclick: async () => { const r = await api(`/api/programs/${p.id}/copy`, { method: "POST" }); toast("Копия в ваших приборах"); go("#/tools/u" + r.id); } }, "Скопировать себе и доработать"));
-  } else {
-    actions.push(h("button", { class: "btn amber block", onclick: () => askToChatPrefill(`Возьми базовую программу «${title}» за основу и доработай: `) }, "Сделать свою версию"));
-  }
-  if (p) actions.push(h("button", { class: "btn onDark block", onclick: () => exportProject(p) }, "Выгрузить"));
-  actions.push(h("a", { class: "btn onDark block", href: src, target: "_blank", rel: "noopener" }, "Открыть в отдельной вкладке"));
-  const bench = h("div", { class: "bench" },
-    h("aside", { class: "bench-side" },
-      h("a", { class: "bench-back", href: "#/tools" }, "← Песочница"),
-      h("h2", {}, title),
-      h("p", { class: "bench-meta" }, p ? (p.own ? (p.shared ? "Ваш · опубликован" : "Ваш · виден только вам") : "Автор: " + p.author) + " · изменён " + fmtDate(p.updated_at) : "Базовый прибор Лоцмана"),
-      desc ? h("div", { class: "bench-desc" }, desc) : null,
-      h("div", { class: "bench-actions" }, ...actions),
-      h("p", { class: "bench-note" }, "Прибор работает в изолированной среде: без доступа к интернету и вашим данным. Расчёты — внутри страницы.")),
-    h("section", { class: "bench-stage" }, h("div", { class: "bench-frame" }, frame)));
-  $main.replaceChildren(bench);
 }
 
 /* ---------- карта ---------- */
@@ -1031,11 +852,15 @@ async function viewMap() {
   }
   const TABS = { layers: ["Слои", tabLayers], ships: ["Суда", tabShips], fleet: ["Мой флот", tabFleet], route: ["Маршрут", tabRoute] };
   let cur = "layers";
-  const tabBar = h("div", { class: "utabs dark", role: "tablist" }, ...Object.entries(TABS).map(([k, [l]]) => h("button", { "data-k": k, onclick: () => showTab(k) }, l)));
+  const tabBar = h("div", { class: "utabs dark", role: "tablist" }, ...Object.entries(TABS).map(([k, [l]]) => h("button", { "data-k": k, onclick: () => {
+    const small = matchMedia("(max-width:700px)").matches;
+    if (small && k === cur && !panel.classList.contains("collapsed")) { panel.classList.add("collapsed"); tabBar.querySelector(".on")?.classList.remove("on"); }
+    else { panel.classList.remove("collapsed"); showTab(k); } } }, l)));
   const body = h("div", { class: "pbody" });
   function showTab(k) { cur = k; [...tabBar.children].forEach(b => b.classList.toggle("on", b.dataset.k === k)); if (k === "fleet") paintFleet(); body.replaceChildren(TABS[k][1]); worldMap.getContainer().style.cursor = k === "route" ? "crosshair" : ""; }
   panel.append(tabBar, body);
   showTab("layers");
+  if (matchMedia("(max-width:700px)").matches) { panel.classList.add("collapsed"); tabBar.querySelector(".on")?.classList.remove("on"); }
   loadAis();
 }
 
@@ -1067,7 +892,7 @@ async function viewScenList() {
   $main.replaceChildren(h("div", { class: "npage sc-page" },
     h("header", { class: "sc-hero" }, h("div", { class: "sc-hero-in" },
       h("h2", {}, "Сценарное моделирование"),
-      h("p", {}, "Доска расследования для сложных вопросов мировой логистики. Улики, участники и версии висят на доске, нити показывают, что что подтверждает. Аналитик составит план, соберёт данные с источниками, посчитает и поможет написать записку."),
+      h("p", {}, "Улики, участники и версии на одной доске. Аналитик составит план, проверит факты по источникам и посчитает."),
       h("div", { class: "sc-ask" }, q, h("button", { class: "btn", onclick: start }, "Начать расследование")),
       h("div", { class: "sc-ex" }, ...ct("scenEx", SCEN_EXAMPLES).map(t => h("button", { onclick: () => { q.value = t; autoGrow.call(q); q.focus(); } }, t))))),
     h("div", { class: "nwrap" },
@@ -1081,7 +906,7 @@ async function viewScenList() {
       h("div", { class: "sc-ex-txt" }, h("b", {}, e.title), h("p", {}, e.question), h("p", { class: "sc-ex-about" }, e.about),
         h("div", { class: "sc-stats" }, ...[["evidence", "улик"], ["actor", "участников"], ["hypothesis", "версий"], ["indicator", "индикаторов"]].map(([k, l]) => h("span", { class: "k-" + k }, h("i", {}), `${e.counts[k] || 0} ${l}`)), h("span", {}, `${e.links} нитей`)),
         h("span", { class: "btn small" }, "Открыть копию примера"))))),
-    h("p", { class: "note" }, "Пример откроется как ваша копия: двигайте карточки, спорьте с выводами, просите аналитика пересчитать.")] : []))).catch(() => {});
+    h("p", { class: "note" }, "Пример откроется как ваша копия.")] : []))).catch(() => {});
   try {
     const rows = await api("/api/boards");
     grid.replaceChildren(...(rows.length ? rows.map(b => h("a", { class: "sc-card", href: "#/scen/" + b.id },
@@ -1228,7 +1053,7 @@ async function viewBoard(id) {
   const zoomBy = f => { const W = area.clientWidth / 2, H = area.clientHeight / 2, k = Math.min(1.8, Math.max(0.15, view.k * f)); view.x = W - (W - view.x) * k / view.k; view.y = H - (H - view.y) * k / view.k; view.k = k; applyView(); };
 
   // --- редактирование карточки ---
-  function removeCard(c) { if (!confirmDel()) return; data.cards = data.cards.filter(x => x !== c); data.links = data.links.filter(l => l.from !== c.id && l.to !== c.id); save(); render(); }
+  async function removeCard(c) { if (!(await ask("Удалить карточку?", "Карточка и её нити исчезнут с доски."))) return; data.cards = data.cards.filter(x => x !== c); data.links = data.links.filter(l => l.from !== c.id && l.to !== c.id); save(); render(); }
   function editCard(c, isNew) {
     const f = {};
     const fld = (label, el) => h("label", { class: "field" }, h("span", {}, label), el);
@@ -1271,7 +1096,7 @@ async function viewBoard(id) {
   async function openToolModal(ref, card) {
     const src = cq(ref[0] === "b" ? "/run/builtin/" + ref.slice(1) : "/run/program/" + ref.slice(1));
     const res = h("textarea", { class: "inp", rows: 2, placeholder: "Итог расчёта, который положить на доску: цифры и допущения" });
-    const bg = modal(card?.title || "Программа", h("div", { class: "bd-toolmodal" }, h("iframe", { src, sandbox: "allow-scripts allow-downloads allow-modals", title: "Программа" }), res), close => [
+    const bg = modal(card?.title || "Программа", h("div", { class: "bd-toolmodal" }, toolFrame(ref[0], ref.slice(1), card?.title || "Программа"), res), close => [
       h("a", { class: "btn ghost", href: src, target: "_blank", rel: "noopener" }, "В отдельной вкладке"), h("span", { style: "flex:1" }),
       h("button", { class: "btn ghost", onclick: close }, "Закрыть"),
       h("button", { class: "btn", onclick: () => {
@@ -1420,11 +1245,10 @@ async function viewRegs(sel) {
       reader.replaceChildren(
         h("div", { class: "rg-kicker" }, "Проверено ", R.checked),
         h("h1", {}, "Регламенты"),
-        h("p", { class: "rg-lead" }, "Конвенции, российские законы и правила портов, санкционные режимы, стандартные формы чартеров и образцы документов — в одном месте. Рядом — юрист: разберёт документ, проверит актуальную редакцию по официальным источникам и поможет составить письмо."),
+        h("p", { class: "rg-lead" }, "Нормы, формы и образцы со ссылками на первоисточники. Справа — юрист: разберёт документ и проверит действующую редакцию."),
         h("div", { class: "rg-cats" }, ...Object.entries(R.cats).filter(([k]) => count(k)).map(([k, n]) => h("button", { onclick: () => { const f = R.items.find(i => i.cat === k); go("#/regs/" + f.id); } }, h("b", {}, count(k)), n)),
           h("button", { onclick: () => go("#/regs/t:" + R.templates[0].id) }, h("b", {}, R.templates.length), "Образцы документов")),
-        h("div", { class: "rg-note" }, h("b", {}, "Почему здесь ссылки, а не полные тексты конвенций и форм BIMCO. "),
-          "Тексты конвенций IMO и стандартных форм BIMCO охраняются авторским правом, их распространяют сами правообладатели. Мы даём ссылку на официальный источник и разбор по сути. Свой экземпляр чартера можно приложить в чате юриста — он разберёт именно ваш текст."));
+        h("p", { class: "rg-foot" }, "Тексты конвенций IMO и форм BIMCO охраняются авторским правом: здесь ссылки на официальные источники и разбор по сути. Свой экземпляр можно приложить в чате юриста."));
       return;
     }
     reader.replaceChildren(
@@ -1554,7 +1378,7 @@ async function viewNews() {
 /* ---------- знания: методики и опыт сообщества ---------- */
 async function viewKnowledge(tab, id) {
   const box = pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Знания"),
-    h("p", {}, ct("kbP", "Методики морской логистики и опыт, которым делятся пользователи. Ассистент опирается на оба раздела.")))),
+    h("p", {}, ct("kbP", "Методики и опыт пользователей. Ассистент опирается на них в ответах.")))),
     h("div", { class: "utabs", style: "margin-bottom:24px" }, h("button", { class: tab === "kb" ? "on" : "", onclick: () => go("#/knowledge/kb") }, "Методики"),
       h("button", { class: tab === "community" ? "on" : "", onclick: () => go("#/knowledge/community") }, "Опыт сообщества")));
   if (tab === "kb") {
@@ -1582,7 +1406,7 @@ async function viewKnowledge(tab, id) {
         h("div", { class: "doc", style: "margin-top:14px" }, h("h2", { style: "font-size:30px" }, p.title),
           h("p", { class: "note" }, p.author + ", " + fmtDate(p.created_at), " ", ...(p.tags || "").split(",").filter(Boolean).map(t => h("span", { class: "tag" }, t.trim()))),
           h("div", { class: "bubble", html: md(p.body) }),
-          (p.user_id === S.user.id || S.user.role === "admin") ? h("button", { class: "btn danger small", style: "margin-top:16px", onclick: async () => { if (!confirmDel()) return; await api("/api/posts/" + p.id, { method: "DELETE" }); go("#/knowledge/community"); } }, "Удалить") : null));
+          (p.user_id === S.user.id || S.user.role === "admin") ? h("button", { class: "btn danger small", style: "margin-top:16px", onclick: async () => { if (!(await ask("Удалить?", "Это действие нельзя отменить."))) return; await api("/api/posts/" + p.id, { method: "DELETE" }); go("#/knowledge/community"); } }, "Удалить") : null));
     } catch (e) { box.append(h("div", { class: "err" }, e.message)); }
     return;
   }
@@ -1624,14 +1448,14 @@ async function viewAccount() {
       renderShell(); route();
     } catch (x) { e.target.checked = !on; toast(x.message, true); } } }),
     h("span", {}, h("b", {}, CAB_NAMES[c]), c === primary ? h("small", { class: "srcn" }, "Основной кабинет, выбран при регистрации") : h("small", { class: "srcn" }, c === "rail" ? "Вагоны, тарифы, станции, перевалка ж/д–море" : "Суда, фрахт, порты, перевалка")));
-  pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Аккаунт"), h("p", {}, "Логин: " + S.user.login))),
+  pageWrap(pageHead("Аккаунт", "Логин: " + S.user.login),
     h("div", { class: "sheet cabsheet" }, h("h3", { style: "font-size:22px;margin-bottom:6px" }, "Кабинеты"),
-      h("p", { class: "note", style: "margin-top:0" }, "Кабинеты не пересекаются: у каждого свои проекты, диалоги, расследования, карта, новости и регламенты. Когда включены оба, в шапке появляется переключатель."),
+      h("p", { class: "note", style: "margin-top:0" }, "У каждого кабинета свои проекты, данные, диалоги и разделы. Когда включены оба, переключатель — в боковой панели."),
       cabRow("sea"), cabRow("rail")),
     h("div", { class: "two" },
       h("div", { class: "sheet" }, h("h3", { style: "font-size:22px" }, "Лимит ИИ в этом месяце"),
         h("p", { class: "bignum" }, usd(b.spent) + " из " + usd(b.limit)),
-        h("p", { class: "note" }, "Платформа бесплатна. Чтобы хватило всем, у каждого аккаунта есть месячный лимит на запросы к ИИ; он обновляется 1-го числа. Astra расходует лимит примерно в 4 раза быстрее Sol.")),
+        h("p", { class: "note" }, "Обновляется 1-го числа. Данные, проекты и код лимит не тратят. Astra расходует его примерно в 4 раза быстрее Sol.")),
       h("div", { class: "sheet" }, h("h3", { style: "font-size:22px;margin-bottom:12px" }, "Сменить пароль"),
         h("label", { class: "field" }, h("span", {}, "Текущий"), o), h("label", { class: "field" }, h("span", {}, "Новый, от 10 символов"), n),
         h("button", { class: "btn", onclick: async () => { try { await api("/api/password", { method: "POST", body: { old: o.value, new: n.value } }); o.value = n.value = ""; toast("Пароль изменён"); } catch (e) { toast(e.message, true); } } }, "Сменить пароль"))));
@@ -1651,7 +1475,7 @@ function renameUser(x) {
       try { await api("/api/admin/users/" + x.id, { method: "PUT", body: { new_login: inp.value } }); close(); toast("Логин изменён"); viewAdmin(); } catch (e) { toast(e.message, true); } } }, "Сохранить")]);
 }
 async function viewAdmin() {
-  const box = pageWrap(h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h2", {}, "Админка"), h("p", {}, "Ключи сервисов, лимиты расходов, пользователи, база методик и источники новостей."))));
+  const box = pageWrap(pageHead("Админка", "Ключи, лимиты, пользователи, методики и источники новостей.", h("a", { class: "btn ghost", href: "#/code" }, icon("code"), "Код системы")));
   let s; try { s = await api("/api/admin/settings"); } catch (e) { box.append(h("div", { class: "err" }, e.message)); return; }
   const key = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: s.openai_key_set ? `Ключ задан (…${s.openai_key_tail}). Введите новый, чтобы заменить` : "sk-…" });
   const aisKey = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: s.aisstream_key_set ? "Ключ задан. Введите новый, чтобы заменить" : "Ключ aisstream.io (бесплатно)" });
@@ -1720,7 +1544,7 @@ async function viewAdmin() {
     const rows = await api("/api/kb");
     kbList.replaceChildren(rows.length ? h("table", { class: "list" }, h("tr", {}, h("th", {}, "Документ"), h("th", {}, "Размер"), h("th", {}, "")),
       ...rows.map(k => h("tr", {}, h("td", {}, k.filename), h("td", {}, Math.round(k.size / 1024) + " КБ"),
-        h("td", {}, h("button", { class: "btn danger small", onclick: async () => { if (!confirmDel()) return; await api("/api/admin/kb/" + k.id, { method: "DELETE" }); loadKb(); } }, "Удалить")))))
+        h("td", {}, h("button", { class: "btn danger small", onclick: async () => { if (!(await ask("Удалить?", "Это действие нельзя отменить."))) return; await api("/api/admin/kb/" + k.id, { method: "DELETE" }); loadKb(); } }, "Удалить")))))
       : h("p", { class: "note" }, "Документов пока нет."));
   }
   loadKb();
@@ -1752,4 +1576,3 @@ async function viewAdmin() {
       ...usage.map(r => h("tr", {}, h("td", {}, r.day), h("td", {}, r.model), h("td", {}, r.kind), h("td", {}, r.n), h("td", {}, usd(r.cost))))));
 }
 
-boot();

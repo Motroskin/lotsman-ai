@@ -69,10 +69,17 @@ LEGAL_PROMPT = """Ты — «Лоцман-юрист», помощник по м
 PROGRAM_PROMPT = """Ты собираешь программу для платформы «Лоцман» (проекты морского логиста).
 Выдай РОВНО ОДИН самодостаточный HTML-файл в блоке ```html ... ```, без пояснений до и после.
 Требования:
-- Интерфейс на русском, деловой стиль «Лоцмана»: светлый фон #EEF2F4, белые панели, текст #0F2235, акцент #1F3864, янтарный #E8A33D для главного результата; системный шрифт (system-ui, "Segoe UI", Arial); адаптивная вёрстка.
+- Интерфейс на русском, деловой стиль «Лоцмана»: фон #F3F5F7, белые панели с границей #E2E7EC и радиусом 10px, текст #0D1B2A, вторичный #4A5D70, тёмно-синий #173A66 для заголовков и линий графиков, янтарный #E9A23B только для главного результата, красный #C8473D — ошибки и риски, зелёный #2A9165 — норма; шрифт system-ui, "Segoe UI", Arial; числа с tabular-nums; адаптивная вёрстка. Без длинных вступлений: короткая строка о назначении и сразу поля.
 - Все времена, оборот, потребность во флоте и затраты выражай в судосутках (и показывай разложение: ход в грузу, ход в балласте, стоянки, ожидания). Гружёные и балластные плечи считай раздельно.
 - Вся логика в одном файле. Графики — SVG (не canvas). Внешние библиотеки — только с https://cdn.jsdelivr.net или https://cdnjs.cloudflare.com (например SheetJS для Excel).
-- Песочница: нет сети (fetch запрещён), cookies и localStorage. Состояние в памяти. Ввод — поля или загрузка файла; результаты — скачивание (CSV/XLSX/PNG).
+- Песочница: нет сети (fetch запрещён), cookies и localStorage. Ввод — поля или загрузка файла; результаты — скачивание (CSV/XLSX/PNG).
+- В программе уже доступен объект window.Lotsman (подключать не нужно), все методы асинхронные:
+  · Lotsman.data.list() → [{name, rows, columns:[{name,type}]}] — таблицы пользователя из раздела «Данные»;
+  · Lotsman.data.get(name) → {columns:[{name,type}], rows:[[...]]}; Lotsman.data.objects(name) → [{столбец: значение}];
+  · Lotsman.data.save(name, rows, columns?) — сохранить результат как новую таблицу в «Данных»;
+  · Lotsman.state.load() / Lotsman.state.save(obj) — запомнить введённые значения между запусками;
+  · Lotsman.csv(rows, columns) — текст CSV; Lotsman.download(имя, текст, mime); Lotsman.fmt(число, знаков).
+  Данные пользователя ты не видишь: если задача про его таблицу, дай выбрать таблицу из Lotsman.data.list() и столбцы из её columns, обработай отсутствие доступа (промис отклонён) понятным сообщением. При загрузке восстанавливай состояние через Lotsman.state.load(), при изменении сохраняй (с задержкой ~800 мс).
 - Блок «Как считается» с формулами. Единицы подписаны. Значения по умолчанию — из спецификации; если это пример, подпиши «пример — замените своими данными».
 - Проверяй ввод, не падай на пустых значениях. Код должен работать с первого раза.
 """
@@ -187,6 +194,20 @@ RAIL_PROGRAM_PROMPT = PROGRAM_PROMPT.replace("(проекты морского �
 
 PROMPTS = {("sea", "main"): SYSTEM_PROMPT, ("sea", "legal"): LEGAL_PROMPT, ("sea", "scen"): SCEN_PROMPT,
            ("rail", "main"): RAIL_SYSTEM_PROMPT, ("rail", "legal"): RAIL_LEGAL_PROMPT, ("rail", "scen"): RAIL_SCEN_PROMPT}
+
+
+def default_prompt(dom, mode):
+    if mode == "program":
+        return RAIL_PROGRAM_PROMPT if dom == "rail" else PROGRAM_PROMPT
+    if mode == "digest":
+        return DIGEST_PROMPT[dom]
+    return PROMPTS[(dom, mode)]
+
+
+def get_prompt(dom, mode):
+    """Инструкция для ИИ: переопределение администратора из «Кода системы» или исходная из кода."""
+    o = db.get_setting(f"prompt:{dom}:{mode}")
+    return o if isinstance(o, str) and o.strip() else default_prompt(dom, mode)
 
 
 
@@ -641,7 +662,7 @@ def chat_stream(user, conv, text, model_key, effort, tools, attachments, open_to
 
     input_items = []
     if not conv.get("last_response_id"):
-        input_items.append({"role": "developer", "content": PROMPTS.get((cab(user), mode if mode in ("legal", "scen") else "main"))})
+        input_items.append({"role": "developer", "content": get_prompt(cab(user), mode if mode in ("legal", "scen") else "main")})
     input_items.append({"role": "user", "content": content})
 
     local_tools = [t for t in LOCAL_TOOLS if cab(user) == "sea" or t.get("name") != "sea_distance"]
@@ -805,7 +826,7 @@ def program_stream(user, prompt, base_html=None, model_key="sol", charge_check=T
     if base_html:
         task = ("Доработай существующую программу по запросу пользователя. Верни полный новый HTML-файл.\n\n"
                 f"Запрос: {prompt}\n\nТекущий код:\n```html\n{base_html}\n```")
-    input_items = [{"role": "developer", "content": RAIL_PROGRAM_PROMPT if cab(user) == "rail" else PROGRAM_PROMPT},
+    input_items = [{"role": "developer", "content": get_prompt(cab(user), "program")},
                    {"role": "user", "content": task}]
     text = ""
     final = None

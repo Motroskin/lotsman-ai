@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="lotsman-title" content="Калькулятор с графиком"><meta name="lotsman-desc" content="Поля ввода, расчёт по формулам, итог, таблица и график чувствительности. Запоминает введённое.">
+<title>Калькулятор</title>
+<style>
+  :root { --bg:#F3F5F7; --panel:#fff; --line:#E2E7EC; --ink:#0D1B2A; --ink2:#4A5D70; --navy:#173A66; --amber:#E9A23B; --red:#C8473D; --green:#2A9165; }
+  * { box-sizing:border-box }
+  body { margin:0; font:15px/1.5 system-ui, "Segoe UI", Arial, sans-serif; color:var(--ink); background:var(--bg); font-variant-numeric:tabular-nums }
+  main { max-width:1080px; margin:0 auto; padding:24px; display:grid; gap:14px }
+  h1 { font-size:22px; margin:0; letter-spacing:-.01em }
+  .lead { color:var(--ink2); margin:2px 0 0 }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:12px }
+  label { font-size:13px; color:var(--ink2); display:block }
+  input { width:100%; margin-top:4px; padding:8px 10px; border:1px solid #CDD6DE; border-radius:7px; font:inherit }
+  input:focus { outline:2px solid var(--amber); outline-offset:0; border-color:transparent }
+  .kpi { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:10px }
+  .kpi div { border:1px solid var(--line); border-radius:9px; padding:10px 12px }
+  .kpi small { color:var(--ink2); display:block }
+  .kpi b { font-size:24px; color:var(--navy) }
+  .kpi .main { border-color:var(--amber); background:#FFF8EC }
+  table { width:100%; border-collapse:collapse; font-size:14px }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:right }
+  th:first-child, td:first-child { text-align:left }
+  th { color:var(--ink2); font-weight:500 }
+  .how { font-size:13px; color:var(--ink2); white-space:pre-wrap }
+  button { font:inherit; background:#fff; color:var(--navy); border:1px solid #CDD6DE; border-radius:7px; padding:6px 12px; cursor:pointer }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Круговой рейс в судосутках</h1><p class="lead">Пример — замените формулы и поля под свою задачу.</p></header>
+
+  <section class="panel grid" id="inputs"></section>
+  <section class="panel"><div class="kpi" id="kpi"></div></section>
+  <section class="panel"><b>Чувствительность к скорости</b><div id="chart"></div></section>
+  <section class="panel"><b>Разложение</b><table id="tbl"></table>
+    <p><button id="csv">Скачать CSV</button></p></section>
+  <section class="panel how" id="how"></section>
+</main>
+<script>
+// 1. Поля ввода: ключ, подпись, значение по умолчанию (пример — замените своими данными)
+const FIELDS = [
+  ["dist", "Плечо в одну сторону, миль", 6500],
+  ["speed", "Скорость, узлов", 17],
+  ["port", "Стоянки за рейс, сут", 3],
+  ["wait", "Ожидание, сут", 1],
+];
+
+// 2. Расчёт: всё, что зависит от полей
+function calc(v) {
+  const sea = v.dist / (v.speed * 24);           // ход в одну сторону, сут
+  const rows = [
+    ["Ход в грузу", sea],
+    ["Ход в балласте", sea],
+    ["Стоянки", v.port],
+    ["Ожидание", v.wait],
+  ];
+  const total = rows.reduce((a, r) => a + r[1], 0);
+  return { rows, total, voyages: 350 / total };
+}
+
+const HOW = `Ход, сут = плечо / (скорость × 24)
+Круговой рейс = ход в грузу + ход в балласте + стоянки + ожидание
+Рейсов в год = 350 рабочих суток / круговой рейс`;
+
+// --- дальше — общая механика: поля, сохранение, вывод. Обычно её не нужно менять. ---
+const $ = id => document.getElementById(id);
+const v = Object.fromEntries(FIELDS.map(f => [f[0], f[2]]));
+$("inputs").innerHTML = FIELDS.map(([k, l]) => `<label>${l}<input type="number" step="any" id="f_${k}"></label>`).join("");
+let saveTimer;
+function read() { FIELDS.forEach(([k]) => { const x = parseFloat($("f_" + k).value); v[k] = isFinite(x) ? x : 0; }); }
+function render() {
+  const r = calc(v);
+  $("kpi").innerHTML = `<div class="main"><small>Круговой рейс, сут</small><b>${Lotsman.fmt(r.total)}</b></div>
+    <div><small>Рейсов в год</small><b>${Lotsman.fmt(r.voyages)}</b></div>`;
+  $("tbl").innerHTML = "<tr><th>Этап</th><th>Сутки</th><th>Доля</th></tr>" +
+    r.rows.map(([n, d]) => `<tr><td>${n}</td><td>${Lotsman.fmt(d)}</td><td>${Lotsman.fmt(d / r.total * 100, 0)} %</td></tr>`).join("");
+  chart();
+  $("how").textContent = "Как считается\n" + HOW;
+}
+function chart() {
+  const xs = [], ys = [];
+  for (let k = -30; k <= 30; k += 5) { const s = v.speed * (1 + k / 100); xs.push(s); ys.push(calc({ ...v, speed: s }).total); }
+  const W = 1000, H = 220, P = 40, x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const X = x => P + (x - x0) / (x1 - x0 || 1) * (W - 2 * P), Y = y => H - P - (y - y0) / (y1 - y0 || 1) * (H - 2 * P);
+  $("chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%">
+    <polyline fill="none" stroke="#173A66" stroke-width="2.5" points="${xs.map((x, i) => X(x) + "," + Y(ys[i])).join(" ")}"/>
+    ${xs.map((x, i) => `<circle cx="${X(x)}" cy="${Y(ys[i])}" r="${x === v.speed ? 5 : 3}" fill="${x === v.speed ? "#E9A23B" : "#173A66"}"/>
+      <text x="${X(x)}" y="${H - 14}" font-size="12" text-anchor="middle" fill="#4A5D70">${Lotsman.fmt(x)}</text>
+      <text x="${X(x)}" y="${Y(ys[i]) - 9}" font-size="12" text-anchor="middle" fill="#0D1B2A">${Lotsman.fmt(ys[i])}</text>`).join("")}
+  </svg>`;
+}
+document.addEventListener("input", () => { read(); render(); clearTimeout(saveTimer); saveTimer = setTimeout(() => Lotsman.state.save(v).catch(() => {}), 800); });
+$("csv").onclick = () => { const r = calc(v); Lotsman.download("raschet.csv", Lotsman.csv(r.rows.map(([n, d]) => [n, d.toFixed(2)]), ["Этап", "Сутки"]), "text/csv"); };
+(async () => {
+  try { const saved = await Lotsman.state.load(); if (saved) Object.assign(v, saved); } catch (_) {}
+  FIELDS.forEach(([k]) => $("f_" + k).value = v[k]);
+  render();
+})();
+</script>
+</body></html>

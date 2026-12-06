@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, background, boards, cabinets, db, security
+from . import ai, background, boards, cabinets, db, security, workspace
 
 BASE = Path(__file__).parent
 STATIC = BASE / "static"
@@ -785,6 +785,7 @@ def program_generate(body: ProgGen, u=Depends(cab_user)):
             for ev in ai.program_stream(u, body.prompt, base, body.model):
                 if ev["t"] == "final":
                     if body.program_id:
+                        workspace.snapshot(body.program_id, base, "до доработки ассистентом")
                         db.run("UPDATE programs SET html=?, updated_at=? WHERE id=?",
                                (ev["html"], db.now(), body.program_id))
                         pid = body.program_id
@@ -814,6 +815,8 @@ def program_update(pid: int, b: ProgUpd, u=Depends(cab_user)):
     p = db.one("SELECT * FROM programs WHERE id=? AND user_id=? AND domain=?", (pid, u["id"], u["_cab"]))
     if not p:
         raise HTTPException(404)
+    if b.html and b.html != p["html"]:
+        workspace.snapshot(pid, p["html"], "до правки кода", throttle=300)
     db.run("UPDATE programs SET title=?, description=?, shared=?, html=?, updated_at=? WHERE id=?",
            (b.title or p["title"], b.description if b.description is not None else p["description"],
             int(b.shared) if b.shared is not None else p["shared"], b.html or p["html"], db.now(), pid))
@@ -834,19 +837,23 @@ def program_delete(pid: int, u=Depends(cab_user)):
     if not p or (p["user_id"] != u["id"] and u["role"] != "admin"):
         raise HTTPException(404)
     db.run("DELETE FROM programs WHERE id=?", (pid,))
+    db.run("DELETE FROM program_versions WHERE program_id=?", (pid,))
     return {"ok": True}
 
 
 @app.get("/run/program/{pid}", response_class=HTMLResponse)
 def run_program(pid: int, u=Depends(cab_user)):
-    return HTMLResponse(readable_program(pid, u)["html"])
+    return HTMLResponse(workspace.with_sdk(readable_program(pid, u)["html"]))
 
 
 @app.get("/run/builtin/{slug}", response_class=HTMLResponse)
 def run_builtin(slug: str, u=Depends(cab_user)):
     if slug not in {b["slug"] for b in builtins(u["_cab"])}:
         raise HTTPException(404)
-    return HTMLResponse((BUILTIN / f"{slug}.html").read_text(encoding="utf-8"))
+    return HTMLResponse(workspace.with_sdk((BUILTIN / f"{slug}.html").read_text(encoding="utf-8")))
+
+
+workspace.mount(app, cab_user, admin_user, builtins, readable_program)
 
 
 # ---------- библиотека опыта ----------
@@ -1341,7 +1348,7 @@ def news_digest(u=Depends(cab_user)):
         lines = "\n".join(f"- [{i['source']}] {i['title']}" for i in items)
         r = ai.client().responses.create(
             model=ai.models()["sol"]["id"], store=False, reasoning={"effort": "low"}, max_output_tokens=2500,
-            input=[{"role": "developer", "content": ai.DIGEST_PROMPT[dom]},
+            input=[{"role": "developer", "content": ai.get_prompt(dom, "digest")},
                    {"role": "user", "content": lines}])
         ai.record_usage(u["id"], "sol", "digest", r.usage.model_dump() if r.usage else {}, [])
     except Exception as e:
