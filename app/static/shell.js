@@ -163,7 +163,7 @@ function route() {
   if (v === "data") return parts[1] ? viewDataset(+parts[1]) : viewData();
   if (v === "map") return viewMap();
   if (v === "news") return viewNews();
-  if (v === "scen") return parts[1] ? viewBoard(+parts[1]) : viewScenList();
+  if (v === "scen") return parts[1] ? (parts[1][0] === "g" ? viewGame(+parts[1].slice(1)) : viewBoard(+parts[1])) : viewScenList(qs.get("m") === "game" ? "game" : "inv");
   if (v === "regs") return viewRegs(parts[1] ? decodeURIComponent(parts[1]) : null);
   if (v === "knowledge") return viewKnowledge(parts[1] || "kb", parts[2] ? +parts[2] : null);
   if (v === "account") return viewAccount();
@@ -189,6 +189,7 @@ function commands() {
   NAV_GROUPS.flat().forEach(([id, label, ic, keys]) => c.push({ ic, title: label, sub: "Открыть раздел", keys, run: () => go("#/" + id) }));
   c.push({ ic: "chat", title: "Новый диалог с ассистентом", sub: "Создать", run: () => { S.tool = null; go("#/chat"); } });
   c.push({ ic: "plus", title: "Новый проект из шаблона", sub: "Создать — без ИИ", run: () => newProjectDialog() });
+  c.push({ ic: "scen", title: "Штабная игра", sub: "Прогон замысла через риски", run: () => go("#/scen?m=game") });
   c.push({ ic: "sparkle", title: "Собрать проект с ассистентом", sub: "Создать", run: () => askToChatPrefill("Нужна программа: ") });
   c.push({ ic: "upload", title: "Загрузить таблицу в «Данные»", sub: "CSV, Excel, JSON — остаются на сервере", run: () => { go("#/data"); setTimeout(() => document.getElementById("dataFile")?.click(), 300); } });
   c.push({ ic: "scen", title: "Новое расследование", sub: "Создать", run: () => go("#/scen") });

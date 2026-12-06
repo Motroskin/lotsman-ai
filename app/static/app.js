@@ -878,7 +878,15 @@ const SCEN_EXAMPLES = [
   "Как изменятся ставки фрахта газовозов, если Ормузский пролив закроют на месяц?",
 ];
 
-async function viewScenList() {
+async function viewScenList(mode = "inv") {
+  const modes = h("div", { class: "seg sc-mode", role: "tablist", "aria-label": "Режим" },
+    ...[["inv", "Расследование", "#/scen"], ["game", "Штабная игра", "#/scen?m=game"]].map(([k, l, href]) => h("button", { class: k === mode ? "on" : "", role: "tab", "aria-selected": k === mode ? "true" : "false", onclick: () => go(href) }, l)));
+  if (mode === "game") {
+    const hero = h("div", { class: "sc-hero-in" }), list = h("div", { class: "sc-grid" }, h("p", { class: "note" }, "Загружаю…"));
+    $main.replaceChildren(h("div", { class: "npage sc-page" }, h("header", { class: "sc-hero" }, h("div", { class: "sc-hero-top" }, modes), hero),
+      h("div", { class: "nwrap" }, h("div", { class: "sc-listhead" }, h("h3", {}, "Мои игры")), list)));
+    return gamesBlock(hero, list);
+  }
   const q = h("textarea", { class: "sc-q", rows: 2, placeholder: "Какой вопрос расследуем? Например: уйдёт ли перевозчик из проекта и что будет с вывозом", "aria-label": "Вопрос расследования", oninput: autoGrow,
     onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); start(); } } });
   const start = async () => {
@@ -890,8 +898,8 @@ async function viewScenList() {
     try { const r = await api("/api/boards/import", { method: "POST", body: fd }); toast("Доска загружена из Obsidian"); go("#/scen/" + r.id); } catch (x) { toast(x.message, true); } } });
   const grid = h("div", { class: "sc-grid" }, h("p", { class: "note" }, "Загружаю…")), exBox = h("div", { class: "sc-exbox" });
   $main.replaceChildren(h("div", { class: "npage sc-page" },
-    h("header", { class: "sc-hero" }, h("div", { class: "sc-hero-in" },
-      h("h2", {}, "Сценарное моделирование"),
+    h("header", { class: "sc-hero" }, h("div", { class: "sc-hero-top" }, modes), h("div", { class: "sc-hero-in" },
+      h("h2", {}, "Расследование"),
       h("p", {}, "Улики, участники и версии на одной доске. Аналитик составит план, проверит факты по источникам и посчитает."),
       h("div", { class: "sc-ask" }, q, h("button", { class: "btn", onclick: start }, "Начать расследование")),
       h("div", { class: "sc-ex" }, ...ct("scenEx", SCEN_EXAMPLES).map(t => h("button", { onclick: () => { q.value = t; autoGrow.call(q); q.focus(); } }, t))))),
@@ -1334,13 +1342,15 @@ function newsMeta(n) { return h("div", { class: "nmeta" }, h("b", {}, n.source),
 const newsLink = (n, cls, ...kids) => h("a", { class: cls, href: n.link, target: "_blank", rel: "noopener noreferrer" }, ...kids);
 
 async function viewNews() {
-  const st = { topic: "", source: "", q: "" };
+  const st = { topic: "", source: "", q: "", place: "", ...(S.newsPreset || {}) };
+  S.newsPreset = null;
   const list = h("div", { class: "nfeed" });
   const digestBox = h("div");
   const srcSel = h("select", { class: "inp", style: "width:auto", "aria-label": "Источник", onchange: e => { st.source = e.target.value; load(); } }, h("option", { value: "" }, "Все издания"));
   const q = h("input", { class: "inp nsearch", type: "search", placeholder: "Поиск по заголовкам", "aria-label": "Поиск по заголовкам", onkeydown: e => { if (e.key === "Enter") { st.q = q.value; load(); } } });
   const TOPICS = isRail() ? TOPICS_RAIL : TOPICS_SEA;
-  const chips = TOPICS.map(([k, l]) => h("button", { class: (k === "" ? "on " : "") + "t-" + (k || "all"), onclick: () => { st.topic = k; chips.forEach((c, i) => c.classList.toggle("on", TOPICS[i][0] === k)); load(); } }, h("i", {}), l));
+  const placeChip = st.place ? h("button", { class: "on t-place", title: "Убрать фильтр", onclick: () => { st.place = ""; placeChip.remove(); load(); } }, h("i", {}), st.place, " ×") : h("span");
+  const chips = TOPICS.map(([k, l]) => h("button", { class: (k === st.topic ? "on " : "") + "t-" + (k || "all"), onclick: () => { st.topic = k; st.place = ""; placeChip.remove(); chips.forEach((c, i) => c.classList.toggle("on", TOPICS[i][0] === k)); load(); } }, h("i", {}), l));
   const dbtn = h("button", { class: "btn", onclick: async () => {
     dbtn.disabled = true; digestBox.replaceChildren(h("div", { class: "digest" }, h("p", {}, "Собираю сводку…")));
     try { const d = await api("/api/news/digest", { method: "POST" }); digestBox.replaceChildren(h("div", { class: "digest" }, h("div", { class: "digest-k" }, "Сводка дня ", h("span", {}, new Date().toLocaleDateString("ru-RU", { day: "numeric", month: "long" }))), h("div", { class: "bubble", html: md(d.text) }), h("p", { class: "digest-n" }, `По ${d.count} заголовкам за последние сутки. Сводку пишет ИИ — важное проверяйте по первоисточнику.`))); refreshMe(); }
@@ -1351,12 +1361,12 @@ async function viewNews() {
   $main.replaceChildren(h("div", { class: "npage" },
     h("header", { class: "nhead" }, h("div", { class: "nhead-in" },
       h("div", {}, h("h2", {}, "Новости отрасли"), h("p", {}, ct("newsP", "Морские и энергетические издания в одной ленте. "), stamp)), dbtn)),
-    h("div", { class: "nbar" }, h("div", { class: "nbar-in" }, h("div", { class: "nchips", role: "toolbar", "aria-label": "Темы" }, ...chips), h("div", { class: "nfilters" }, srcSel, q))),
+    h("div", { class: "nbar" }, h("div", { class: "nbar-in" }, h("div", { class: "nchips", role: "toolbar", "aria-label": "Темы" }, placeChip, ...chips), h("div", { class: "nfilters" }, srcSel, q))),
     h("div", { class: "nwrap" }, digestBox, list)));
   async function load() {
     list.replaceChildren(h("div", { class: "nskel" }, ...Array.from({ length: 6 }, () => h("div", {}))));
     try {
-      const d = await api(`/api/news?topic=${st.topic}&source=${encodeURIComponent(st.source)}&q=${encodeURIComponent(st.q)}`);
+      const d = await api(`/api/news?topic=${st.topic}&source=${encodeURIComponent(st.source)}&q=${encodeURIComponent(st.q)}&place=${encodeURIComponent(st.place)}`);
       if (srcSel.options.length === 1) d.sources.forEach(s => srcSel.append(h("option", { value: s }, s)));
       stamp.textContent = d.last_fetch ? "Обновлено " + fmtWhen(d.last_fetch) + "." : "Обновляется каждые 30 минут.";
       const items = d.items;

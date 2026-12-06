@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, background, boards, cabinets, db, security, workspace
+from . import ai, background, boards, cabinets, db, riskgame, security, workspace
 
 BASE = Path(__file__).parent
 STATIC = BASE / "static"
@@ -25,6 +25,7 @@ ALLOWED_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".xlsx", ".xls"
 
 app = FastAPI(title="Лоцман", docs_url=None, redoc_url=None, openapi_url=None)
 db.init()
+riskgame.init()
 
 
 @app.on_event("startup")
@@ -854,6 +855,7 @@ def run_builtin(slug: str, u=Depends(cab_user)):
 
 
 workspace.mount(app, cab_user, admin_user, builtins, readable_program)
+riskgame.mount(app, cab_user)
 
 
 # ---------- библиотека опыта ----------
@@ -1300,7 +1302,7 @@ TOPICS = {
 
 
 @app.get("/api/news")
-def news(q: str = "", topic: str = "", source: str = "", u=Depends(cab_user)):
+def news(q: str = "", topic: str = "", source: str = "", place: str = "", u=Depends(cab_user)):
     dom = u["_cab"]
     topics = TOPICS_RAIL if dom == "rail" else TOPICS
     rows = db.q("SELECT id,source,title,link,summary,published,image FROM news WHERE domain=? ORDER BY published DESC LIMIT 600", (dom,))
@@ -1314,11 +1316,59 @@ def news(q: str = "", topic: str = "", source: str = "", u=Depends(cab_user)):
     if topic in topics:
         rx = re.compile(topics[topic], re.I)
         rows = [r for r in rows if rx.search(r["title"] + " " + (r["summary"] or ""))]
+    prx = dict(PLACES[dom]).get(place)
+    if prx:
+        prx = re.compile(prx, re.I)
+        rows = [r for r in rows if prx.search(r["title"] + " " + (r["summary"] or ""))]
     if q.strip():
         words = [w.lower() for w in q.split() if w]
         rows = [r for r in rows if all(w in (r["title"] + " " + (r["summary"] or "")).lower() for w in words)]
     sources = sorted({r["source"] for r in db.q("SELECT DISTINCT source FROM news WHERE domain=?", (dom,))})
     return {"items": rows[:150], "sources": sources, "last_fetch": db.get_setting("news_last_fetch")}
+
+
+# Пульс ленты: что в новостях растёт относительно своей нормы. Считается по заголовкам и анонсам
+# за 35 дней: последние 7 дней против среднего за 4 предыдущие недели.
+PLACES = {
+    "sea": [("Красное море и Суэц", r"суэц|suez|красн\w* мор|red sea|баб.эль.мандеб|bab.el.mandeb|хусит|houthi"),
+            ("Ормузский пролив", r"ормуз|hormuz"),
+            ("Северный морской путь", r"\bсмп\b|севморпут|северн\w* морск\w* пут|northern sea route|\bnsr\b"),
+            ("Босфор и Дарданеллы", r"босфор|bosporus|bosphorus|дарданелл|dardanelles|турецк\w* пролив"),
+            ("Панамский канал", r"панамск\w* канал|panama canal"),
+            ("Малаккский пролив", r"малакк|malacca")],
+    "rail": [("Забайкальск", r"забайкальск|zabaikalsk"), ("Наушки", r"наушки|naushki"),
+             ("Достык и Алтынколь", r"достык|dostyk|алтынкол|altynkol"), ("Гродеково", r"гродеково|grodekovo"),
+             ("Брест и Малашевичи", r"брест|brest|малашевич|malaszewicze"),
+             ("Порты Дальнего Востока", r"ванин|находк|владивосток|vladivostok|nakhodka|vanino|восточн\w* порт")],
+}
+_pulse_cache = {}
+
+
+@app.get("/api/news/pulse")
+def news_pulse(u=Depends(cab_user)):
+    dom = u["_cab"]
+    hit = _pulse_cache.get(dom)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    now_ = time.time()
+    day0 = now_ - now_ % 86400
+    rows = db.q("SELECT title, summary, published FROM news WHERE domain=? AND published>?", (dom, day0 - 34 * 86400))
+    texts = [((r["title"] or "") + " " + (r["summary"] or ""), int((day0 - r["published"]) // 86400) + 1) for r in rows]
+
+    def series(rx):
+        rx = re.compile(rx, re.I)
+        d = [0] * 35
+        for t, ago in texts:
+            if 0 <= ago < 35 and rx.search(t):
+                d[34 - ago] += 1
+        week, norm = sum(d[-7:]), sum(d[:28]) / 4
+        return {"days": d[-30:], "week": week, "norm": round(norm, 1)}
+    topics = TOPICS_RAIL if dom == "rail" else TOPICS
+    out = {"topics": [{"key": k, **series(v)} for k, v in topics.items()],
+           "places": [{"name": n, **series(v)} for n, v in PLACES[dom]],
+           "total": series(r"."), "days": len(rows)}
+    _pulse_cache[dom] = (now_, out)
+    return out
 
 
 @app.get("/api/news/img/{nid}")

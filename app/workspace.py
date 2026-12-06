@@ -388,6 +388,9 @@ def mount(app, cab_user, admin_user, builtins_fn, readable_program):
         for r in db.q("SELECT id,title FROM boards WHERE user_id=? AND domain=? AND (title LIKE ? OR question LIKE ?) "
                       "ORDER BY updated_at DESC LIMIT 6", (uid, dom, like, like)):
             items.append({"kind": "board", "title": r["title"], "sub": "Расследование", "href": f"#/scen/{r['id']}"})
+        for r in db.q("SELECT g.id,g.title FROM games g JOIN game_members m ON m.game_id=g.id AND m.user_id=? WHERE g.domain=? "
+                      "AND (g.title LIKE ? OR g.question LIKE ?) ORDER BY g.updated_at DESC LIMIT 6", (uid, dom, like, like)):
+            items.append({"kind": "board", "title": r["title"], "sub": "Штабная игра", "href": f"#/scen/g{r['id']}"})
         for r in db.q("SELECT id,title FROM posts WHERE domain=? AND (title LIKE ? OR body LIKE ?) ORDER BY created_at DESC LIMIT 5",
                       (dom, like, like)):
             items.append({"kind": "post", "title": r["title"], "sub": "Знания", "href": f"#/knowledge/community/{r['id']}"})
