@@ -680,3 +680,6 @@ input.num.wide{width:120px!important}
 @media (max-width:420px){.prow{grid-template-columns:minmax(0,1fr) 60px 24px 46px;gap:6px}.spark{width:60px}}
 .gm-comp-row select.inp{min-width:0}
 @media (max-width:760px){.gm-comp-row select.inp{flex:1 1 100%;max-width:100%}}
+.sheet.creds{border-left:3px solid var(--amber);margin-bottom:24px;display:flex;flex-direction:column;gap:10px}
+.sheet.creds code{font-size:14.5px;letter-spacing:.02em;user-select:all}
+.modal .sheet.creds{border:0;padding:0;margin:0}

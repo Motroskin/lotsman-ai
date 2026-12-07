@@ -57,7 +57,7 @@ ROUTE_POLICY = {
     "/api/games/{gid}/factors": "cabinet", "/api/games/{gid}/factors/{fid}": "cabinet", "/api/games/{gid}/events": "cabinet",
     "/api/games/{gid}/events/{eid}": "cabinet", "/api/games/{gid}/turn": "cabinet", "/api/games/{gid}/members": "cabinet",
     "/api/games/{gid}/members/{uid}": "cabinet", "/api/games/{gid}/replay": "cabinet", "/api/games/{gid}/report": "cabinet",
-    "/api/news/pulse": "cabinet",
+    "/api/news/pulse": "cabinet", "/api/admin/pending-credentials": "admin",
     "/api/admin/source": "admin", "/api/admin/source/file": "admin", "/api/admin/prompts": "admin",
     "/api/admin/prompts/{key}": "admin",
     "/api/state": "public", "/api/setup": "public", "/api/register": "public", "/api/login": "public",

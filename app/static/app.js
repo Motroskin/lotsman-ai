@@ -244,7 +244,7 @@ function fillAuth(card, st, mode) {
     const body = {}; for (const k in f) body[k] = f[k].value;
     try { await api(endpoint, { method: "POST", body }); boot(); } catch (x) { err.textContent = x.message; btn.disabled = false; }
   } }, ...fields, err, btn);
-  const sw = mode === "login" ? (st.registration_open ? h("p", { class: "switch" }, "Нет аккаунта? ", h("button", { class: "link", type: "button", onclick: () => fillAuth(card, st, "register") }, "Зарегистрироваться")) : h("p", { class: "switch" }, "Регистрация сейчас закрыта."))
+  const sw = mode === "login" ? (st.registration_open ? h("p", { class: "switch" }, "Нет аккаунта? ", h("button", { class: "link", type: "button", onclick: () => fillAuth(card, st, "register") }, "Зарегистрироваться")) : h("p", { class: "switch" }, "Вход по приглашению: аккаунт выдаёт администратор."))
     : mode === "register" ? h("p", { class: "switch" }, "Уже есть аккаунт? ", h("button", { class: "link", type: "button", onclick: () => fillAuth(card, st, "login") }, "Войти")) : null;
   card.replaceChildren(...[h("h2", {}, title), h("p", { class: "sub" }, sub), form, sw].filter(Boolean),
     h("p", { class: "fine" }, "Таблицы из раздела «Данные» обрабатываются только на сервере Лоцмана и не передаются ИИ. Документы, приложенные к чату, уходят в ИИ — не прикладывайте к нему коммерческую тайну. Пароль восстанавливает администратор."));
@@ -1484,9 +1484,48 @@ function renameUser(x) {
     close => [h("button", { class: "btn ghost", onclick: close }, "Отмена"), h("button", { class: "btn", onclick: async () => {
       try { await api("/api/admin/users/" + x.id, { method: "PUT", body: { new_login: inp.value } }); close(); toast("Логин изменён"); viewAdmin(); } catch (e) { toast(e.message, true); } } }, "Сохранить")]);
 }
+function credsCard(list, title, note) {
+  const line = x => `${x.login}  ${x.password}`;
+  const all = () => "Лоцман — https://lotsmanai.com\n" + list.map(x => `логин: ${x.login}  пароль: ${x.password}`).join("\n");
+  const copy = async (t, msg) => { try { await navigator.clipboard.writeText(t); toast(msg); } catch (_) { toast("Не получилось скопировать — выделите вручную", true); } };
+  return h("div", { class: "sheet creds" }, h("b", {}, title), h("p", { class: "note" }, note),
+    h("table", { class: "list" }, ...list.map(x => h("tr", {}, h("td", {}, x.login), h("td", {}, h("code", {}, x.password)),
+      h("td", {}, h("button", { class: "btn ghost small", onclick: () => copy(line(x), "Скопировано") }, icon("copy"), "Копировать"))))),
+    list.length > 1 ? h("div", { class: "row" }, h("button", { class: "btn ghost small", onclick: () => copy(all(), "Все доступы скопированы") }, icon("copy"), "Скопировать все")) : null);
+}
+
+function newUserDialog() {
+  const login = h("input", { placeholder: "например, ivan.petrov", autocomplete: "off", maxlength: 32 });
+  const cb = Object.fromEntries(Object.keys(CAB_NAMES).map(c => [c, h("input", { type: "checkbox", checked: c === S.cab })]));
+  modal("Новый пользователь", h("div", {},
+    h("label", { class: "field" }, h("span", {}, "Логин — латиница, цифры, точка, дефис"), login),
+    h("div", { class: "field" }, h("span", {}, "Кабинеты"), h("div", { class: "row" }, ...Object.keys(CAB_NAMES).map(c => h("label", { class: "row", style: "gap:6px" }, cb[c], CAB_NAMES[c])))),
+    h("p", { class: "note" }, "Пароль придумает система и покажет один раз. Пользователь сменит его в «Аккаунте».")), close => [
+    h("button", { class: "btn ghost", onclick: close }, "Отмена"),
+    h("button", { class: "btn amber", onclick: async () => {
+      const cabs = Object.keys(cb).filter(c => cb[c].checked);
+      if (!login.value.trim()) return login.focus();
+      if (!cabs.length) return toast("Отметьте хотя бы один кабинет", true);
+      try {
+        const r = await api("/api/admin/users", { method: "POST", body: { login: login.value.trim(), cabinets: cabs } });
+        close();
+        modal("Аккаунт создан", credsCard([r], r.login, "Передайте логин и пароль пользователю. Больше этот пароль нигде не показывается."),
+          c2 => [h("button", { class: "btn amber", onclick: () => { c2(); viewAdmin(); } }, "Готово")]);
+      } catch (e) { toast(e.message, true); } } }, "Создать")]);
+  setTimeout(() => login.focus(), 30);
+}
+
 async function viewAdmin() {
   const box = pageWrap(pageHead("Админка", "Ключи, лимиты, пользователи, методики и источники новостей.", h("a", { class: "btn ghost", href: "#/code" }, icon("code"), "Код системы")));
   let s; try { s = await api("/api/admin/settings"); } catch (e) { box.append(h("div", { class: "err" }, e.message)); return; }
+  const pending = await api("/api/admin/pending-credentials").catch(() => []);
+  if (pending.length) {
+    const card = credsCard(pending, "Выданные аккаунты", "Пароли показаны один раз. После кнопки «Я сохранил» их не увидит никто, даже администратор; забытый пароль можно только заменить.");
+    card.append(h("div", { class: "row" }, h("button", { class: "btn amber", onclick: async () => {
+      if (!(await ask("Убрать пароли?", "Убедитесь, что скопировали их: восстановить будет нельзя.", "Я сохранил", false))) return;
+      await api("/api/admin/pending-credentials", { method: "DELETE" }); card.remove(); toast("Пароли убраны"); } }, "Я сохранил")));
+    box.append(card);
+  }
   const key = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: s.openai_key_set ? `Ключ задан (…${s.openai_key_tail}). Введите новый, чтобы заменить` : "sk-…" });
   const aisKey = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: s.aisstream_key_set ? "Ключ задан. Введите новый, чтобы заменить" : "Ключ aisstream.io (бесплатно)" });
   const ul = h("input", { class: "inp", type: "number", step: "0.5", min: "0", value: s.user_monthly_limit_usd });
@@ -1567,7 +1606,8 @@ async function viewAdmin() {
       h("p", { class: "note" }, "Указывайте ссылку на официальный источник. Полные тексты, защищённые авторским правом (IMO, BIMCO), не загружайте — достаточно ссылки и пересказа. Файлы для поиска юристом загружайте в «Базу методик» выше."),
       h("button", { class: "btn", onclick: async () => { try { await api("/api/admin/regs", { method: "POST", body: { ...Object.fromEntries(Object.entries(rf).map(([k, el]) => [k, el.value || null])), domain: S.cab } }); REGS = null; toast("Документ добавлен в каталог"); viewAdmin(); } catch (e) { toast(e.message, true); } } }, "Добавить в каталог")));
   const users = await api("/api/admin/users");
-  box.append(h("div", { class: "section-title" }, "Пользователи"),
+  box.append(h("div", { class: "section-title row", style: "justify-content:space-between" }, "Пользователи",
+      h("button", { class: "btn small", onclick: newUserDialog }, icon("plus"), "Создать пользователя")),
     h("table", { class: "list" }, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Роль"), h("th", {}, "Расход за месяц"), h("th", {}, "Свой лимит, $"), h("th", {}, "Судов"), h("th", {}, "Кабинеты"), h("th", {}, "")),
       ...users.map(x => { const lim = h("input", { type: "number", step: "0.5", placeholder: "общий", value: x.monthly_limit_usd ?? "" });
         const fql = h("input", { type: "number", min: 0, max: 1000, placeholder: "общий", value: x.fleet_quota ?? "" });

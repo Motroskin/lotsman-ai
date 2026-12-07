@@ -38,6 +38,8 @@ def admin():
 def users(admin):
     """sea — только «Море», rail — только «Ж/д», both — оба кабинета (основной «Море»)."""
     out = {}
+    r = admin.put("/api/admin/settings", json={"registration_open": True})    # по умолчанию регистрация закрыта
+    assert r.status_code == 200, r.text
     for login, cab in (("seauser", "sea"), ("railuser", "rail"), ("bothuser", "sea")):
         c = new_client()
         r = c.post("/api/register", json={"login": login, "password": PASSWORD, "cabinet": cab})

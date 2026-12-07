@@ -27,6 +27,38 @@ app = FastAPI(title="Лоцман", docs_url=None, redoc_url=None, openapi_url=N
 db.init()
 riskgame.init()
 
+PW_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def gen_password():
+    """Пароль для выдачи человеку: 4 группы по 4 знака без похожих символов (≈ 92 бита)."""
+    return "-".join("".join(secrets.choice(PW_ALPHABET) for _ in range(4)) for _ in range(4))
+
+
+def _add_pending(creds):
+    old = json.loads(security.decrypt(db.get_setting("pending_credentials") or "") or "[]")
+    db.set_setting("pending_credentials", security.encrypt(json.dumps(old + creds)))
+
+
+def _migrate_invite_only():
+    """Один раз: закрыть регистрацию и выдать три аккаунта. Пароли видит только администратор — один раз в админке."""
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('migr_invite_only_v1','true')")
+    if cur.rowcount != 1 or not admin_exists():
+        if cur.rowcount == 1 and not admin_exists():
+            db.run("DELETE FROM settings WHERE key='migr_invite_only_v1'")   # платформа ещё не настроена — сделать позже
+        return
+    db.set_setting("registration_open", False)
+    creds = []
+    for login in ("lotsman1", "lotsman2", "lotsman3"):
+        if db.one("SELECT id FROM users WHERE email=?", (login,)):
+            continue
+        pw = gen_password()
+        db.run("INSERT INTO users(email,name,pw_hash,created_at,cabinets,primary_cab,last_cab) VALUES(?,?,?,?,?,?,?)",
+               (login, login, security.hash_password(pw), db.now(), "sea,rail", "sea", "sea"))
+        creds.append({"login": login, "password": pw})
+    if creds:
+        _add_pending(creds)
+
 
 @app.on_event("startup")
 def _start_background():
@@ -120,10 +152,13 @@ def admin_exists():
     return db.one("SELECT id FROM users WHERE role='admin'") is not None
 
 
+_migrate_invite_only()
+
+
 @app.get("/api/state")
 def state(request: Request):
     u = security.session_user(request.cookies.get(security.COOKIE))
-    return {"setup_needed": not admin_exists(), "registration_open": bool(db.get_setting("registration_open", True)),
+    return {"setup_needed": not admin_exists(), "registration_open": bool(db.get_setting("registration_open", False)),
             "user": public_user(u) if u else None}
 
 
@@ -146,7 +181,7 @@ def setup(c: Creds, request: Request, response: Response):
 def register(c: Creds, request: Request, response: Response):
     if not admin_exists():
         raise HTTPException(400, "Платформа ещё не настроена")
-    if not db.get_setting("registration_open", True):
+    if not db.get_setting("registration_open", False):
         raise HTTPException(403, "Регистрация закрыта")
     if not security.register_limiter.allow(client_ip(request)):
         raise HTTPException(429, "Слишком много регистраций с вашего адреса, попробуйте позже")
@@ -949,7 +984,7 @@ def admin_settings(u=Depends(admin_user)):
     return {"openai_key_set": bool(key), "openai_key_tail": key[-4:] if key else None,
             "user_monthly_limit_usd": db.get_setting("user_monthly_limit_usd", 2.0),
             "global_monthly_limit_usd": db.get_setting("global_monthly_limit_usd", 30.0),
-            "registration_open": db.get_setting("registration_open", True),
+            "registration_open": db.get_setting("registration_open", False),
             "models": ai.models(), "tool_prices": ai.tool_prices(),
             "vector_store_id": db.get_setting("vector_store_id"),
             "vector_store_id_rail": db.get_setting("vector_store_id_rail"),
@@ -1035,6 +1070,36 @@ def admin_users(u=Depends(admin_user)):
         r["spent_month"] = round(db.one("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE user_id=? AND ts>=?",
                                         (r["id"], ms))["s"], 4)
     return rows
+
+
+class UserNew(BaseModel):
+    login: str = Field(max_length=32)
+    cabinets: list[str] = ["sea"]
+
+
+@app.post("/api/admin/users")
+def admin_user_new(b: UserNew, u=Depends(admin_user)):
+    login = b.login.strip().lower()
+    if not LOGIN_RE.match(login):
+        raise HTTPException(400, "Логин: 3–32 символа — латинские буквы, цифры, точка, дефис, подчёркивание")
+    if db.one("SELECT id FROM users WHERE email=?", (login,)):
+        raise HTTPException(400, "Такой логин уже занят")
+    cabs = [c for c in cabinets.CABS if c in b.cabinets] or ["sea"]
+    pw = gen_password()
+    db.run("INSERT INTO users(email,name,pw_hash,created_at,cabinets,primary_cab,last_cab) VALUES(?,?,?,?,?,?,?)",
+           (login, login, security.hash_password(pw), db.now(), ",".join(cabs), cabs[0], cabs[0]))
+    return {"login": login, "password": pw}
+
+
+@app.get("/api/admin/pending-credentials")
+def admin_pending(u=Depends(admin_user)):
+    return json.loads(security.decrypt(db.get_setting("pending_credentials") or "") or "[]")
+
+
+@app.delete("/api/admin/pending-credentials")
+def admin_pending_clear(u=Depends(admin_user)):
+    db.run("DELETE FROM settings WHERE key='pending_credentials'")
+    return {"ok": True}
 
 
 class UserUpd(BaseModel):
