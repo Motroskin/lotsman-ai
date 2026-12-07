@@ -155,6 +155,44 @@ def admin_exists():
 _migrate_invite_only()
 
 
+# Разовый сброс доступа (декабрь 2026): администратор получает логин admin, все четыре аккаунта — новые пароли.
+# В коде только хеши Argon2 от случайных паролей; сами пароли переданы владельцу отдельно.
+ACCESS_RESET_V1 = {
+    "admin": "$argon2id$v=19$m=65536,t=3,p=4$GcpcIrl7LfWf/XeLb7Witg$XEXYPrxl/YmHAET7qb75GhczXDCzCqEb7vXtmqFmfqg",
+    "lotsman1": "$argon2id$v=19$m=65536,t=3,p=4$m2qitGIdMr/dZK59/Bu2Ug$3Zcts6SITKWeQc9pmRIecQTsPLEVSKEu8GZ9HFgUzaw",
+    "lotsman2": "$argon2id$v=19$m=65536,t=3,p=4$2/bkRdMpXIpkmzPnDjnutQ$LiGNI10Hxs7QMo9JY1GGva0FXx84jYMLpvurwDt88cc",
+    "lotsman3": "$argon2id$v=19$m=65536,t=3,p=4$WvsbpdcHbwCArBJUkXWDXQ$Ao3npAM7KLmHNiskXfTvryNEgh1rNjLmeQu5GJin3Us",
+}
+
+
+def _migrate_reset_access():
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('migr_reset_access_v1','true')")
+    if cur.rowcount != 1:
+        return
+    adm = db.one("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")
+    if not adm:
+        db.run("DELETE FROM settings WHERE key='migr_reset_access_v1'")
+        return
+    taken = db.one("SELECT id FROM users WHERE email='admin' AND id<>?", (adm["id"],))
+    if taken:
+        db.run("UPDATE users SET email=? WHERE id=?", (f"admin-old-{taken['id']}", taken["id"]))
+    db.run("UPDATE users SET email='admin', pw_hash=?, disabled=0 WHERE id=?", (ACCESS_RESET_V1["admin"], adm["id"]))
+    db.run("DELETE FROM sessions WHERE user_id=?", (adm["id"],))
+    for login in ("lotsman1", "lotsman2", "lotsman3"):
+        x = db.one("SELECT id FROM users WHERE email=?", (login,))
+        if x:
+            db.run("UPDATE users SET pw_hash=?, disabled=0, cabinets='sea,rail' WHERE id=?", (ACCESS_RESET_V1[login], x["id"]))
+            db.run("DELETE FROM sessions WHERE user_id=?", (x["id"],))
+        else:
+            db.run("INSERT INTO users(email,name,pw_hash,created_at,cabinets,primary_cab,last_cab) VALUES(?,?,?,?,?,?,?)",
+                   (login, login, ACCESS_RESET_V1[login], db.now(), "sea,rail", "sea", "sea"))
+    db.run("DELETE FROM settings WHERE key='pending_credentials'")
+    db.set_setting("registration_open", False)
+
+
+_migrate_reset_access()
+
+
 @app.get("/api/state")
 def state(request: Request):
     u = security.session_user(request.cookies.get(security.COOKIE))
