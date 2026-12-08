@@ -58,10 +58,10 @@ ROUTE_POLICY = {
     "/api/games/{gid}/events/{eid}": "cabinet", "/api/games/{gid}/turn": "cabinet", "/api/games/{gid}/members": "cabinet",
     "/api/games/{gid}/members/{uid}": "cabinet", "/api/games/{gid}/replay": "cabinet", "/api/games/{gid}/report": "cabinet",
     "/api/news/pulse": "cabinet",
-    # «А ты знал?» — отдельная редакция, общая для всех кабинетов; читают все, заказывает администратор
+    # «А ты знал?» — отдельная редакция, общая для всех кабинетов; читают и заказывают все, бюджет и модель — у администратора
     "/api/aj": "account", "/api/aj/cases/{cid}": "account", "/api/aj/issues/{iid}": "account", "/api/aj/notes": "account",
     "/api/aj/notes/{nid}": "account", "/api/aj/tools/{tid}": "account", "/api/aj/file/{name}": "account",
-    "/api/aj/cases": "admin", "/api/aj/cases/{cid}/stop": "admin", "/api/aj/cases/{cid}/resume": "admin", "/api/aj/settings": "admin", "/api/admin/pending-credentials": "admin",
+    "/api/aj/cases": "account", "/api/aj/cases/{cid}/stop": "account", "/api/aj/cases/{cid}/resume": "account", "/api/aj/settings": "admin", "/api/admin/pending-credentials": "admin",
     "/api/admin/source": "admin", "/api/admin/source/file": "admin", "/api/admin/prompts": "admin",
     "/api/admin/prompts/{key}": "admin",
     "/api/state": "public", "/api/setup": "public", "/api/register": "public", "/api/login": "public",

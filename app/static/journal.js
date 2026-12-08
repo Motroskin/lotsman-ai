@@ -38,7 +38,7 @@ async function viewJournal() {
   let d;
   try { d = await api("/api/aj"); } catch (e) { return box.append(ajMast(), h("p", { class: "err" }, e.message)); }
   const B = d.budget;
-  const order = d.admin ? ajOrderBox(d) : null;
+  const order = ajOrderBox(d);
   const active = d.cases.filter(c => c.status === "active" || c.status === "queued");
   const past = d.cases.filter(c => !(c.status === "active" || c.status === "queued"));
   const [lead, ...rest] = d.issues;
@@ -48,14 +48,14 @@ async function viewJournal() {
       h("span", { class: "aj-state s-" + (d.engine.state || "idle") }, h("i"), d.engine.msg || "Ждём заказа"),
       h("a", { href: "#/journal/notes" }, `Записная книжка · ${d.notes}`),
       h("span", {}, `Моделей посчитано · ${d.tools}`),
-      d.admin ? h("span", { class: "aj-budget", title: "Бюджет редакции, отдельный от лимитов платформы" },
+      h("span", { class: "aj-budget", title: "Общий месячный бюджет редакции, отдельный от лимитов платформы" },
         h("span", { class: "bar" }, h("span", { style: `width:${Math.min(100, B.spent / Math.max(B.limit, 0.01) * 100)}%` })),
-        `${nf(B.spent, 2)} из ${nf(B.limit)} $`) : null),
+        `${nf(B.spent, 2)} из ${nf(B.limit)} $`)),
     order,
     active.length ? h("section", { class: "aj-sec" }, h("h2", {}, "В работе"), ...active.map(ajCaseCard)) : null,
     h("section", { class: "aj-sec" }, h("h2", {}, "Выпуски"),
       lead ? h("a", { class: "aj-cover", href: "#/journal/issue/" + lead.id }, h("small", {}, fmtWhen(lead.published_at)), h("h3", {}, lead.title), h("p", {}, lead.lead)) :
-        h("p", { class: "aj-empty" }, d.admin ? "Выпусков пока нет. Закажите первое расследование — редакция начнёт с азов." : "Выпусков пока нет: редакция работает над первым расследованием."),
+        h("p", { class: "aj-empty" }, "Выпусков пока нет. Закажите первое расследование — редакция начнёт с азов."),
       rest.length ? h("div", { class: "aj-issues" }, ...rest.map(i => h("a", { class: "aj-issue", href: "#/journal/issue/" + i.id },
         h("b", {}, i.title), h("span", {}, i.lead), h("small", {}, fmtWhen(i.published_at))))) : null),
     past.length ? h("section", { class: "aj-sec" }, h("h2", {}, "Архив дел"), ...past.map(ajCaseCard)) : null);
@@ -78,15 +78,15 @@ function ajOrderBox(d) {
     h("div", { class: "aj-order-head" }, h("b", {}, "Заказ в редакцию"), seg),
     ta,
     h("div", { class: "aj-order-foot" },
-      h("label", {}, "Модель ", model), h("label", {}, "Бюджет в месяц, $ ", lim),
-      h("button", { class: "btn ghost small", onclick: async () => { await api("/api/aj/settings", { method: "PUT", body: { paused: !B.paused } }); viewJournal(); } },
-        B.paused ? "Продолжить работу" : "Пауза"),
+      d.admin ? h("label", {}, "Модель ", model) : null, d.admin ? h("label", {}, "Бюджет в месяц, $ ", lim) : null,
+      d.admin ? h("button", { class: "btn ghost small", onclick: async () => { await api("/api/aj/settings", { method: "PUT", body: { paused: !B.paused } }); viewJournal(); } },
+        B.paused ? "Продолжить работу" : "Пауза") : h("span", { class: "muted" }, "Дела идут по очереди; у каждого — до двух дел в работе одновременно."),
       h("span", { class: "grow" }),
       h("button", { class: "btn amber", onclick: async () => {
         if (ta.value.trim().length < 3) return ta.focus();
         try { const r = await api("/api/aj/cases", { method: "POST", body: { text: ta.value.trim(), kind } }); go("#/journal/case/" + r.id); }
         catch (e) { toast(e.message, true); } } }, "Отправить в редакцию")),
-    B.paused ? h("p", { class: "note" }, "Редакция на паузе: дела ждут, деньги не тратятся.") : null);
+    B.paused ? h("p", { class: "note" }, d.admin ? "Редакция на паузе: дела ждут, деньги не тратятся." : "Редакция на паузе: заказ встанет в очередь.") : null);
 }
 
 function ajCaseCard(c) {
@@ -205,7 +205,7 @@ async function viewJournalCase(id) {
   box.classList.add("aj");
   let d;
   try { d = await api(`/api/aj/cases/${id}`); } catch (e) { return box.append(ajMast(), h("p", { class: "err" }, e.message)); }
-  const me = S.user.role === "admin";
+  const me = d.can_manage;
   const feed = h("div", { class: "aj-feed" });
   const side = h("aside", { class: "aj-plan" });
   const head = h("div", { class: "aj-case-head" });
@@ -218,7 +218,7 @@ async function viewJournalCase(id) {
       h("a", { class: "aj-back", href: "#/journal" }, icon("back"), "Журнал"),
       h("h1", {}, c.title),
       h("p", { class: "aj-order-txt" }, c.order),
-      h("div", { class: "aj-case-meta" }, h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status]), c.kind === "outside" ? h("span", {}, "взгляд извне") : null,
+      h("div", { class: "aj-case-meta" }, h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status]), c.author ? h("span", {}, "заказал " + c.author) : null, c.kind === "outside" ? h("span", {}, "взгляд извне") : null,
         h("span", {}, nf(c.spent, 2) + " $"),
         c.issue_id ? h("a", { class: "btn small amber", href: "#/journal/issue/" + c.issue_id }, "Читать выпуск") : null,
         me && (c.status === "active" || c.status === "queued") ? h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/aj/cases/${id}/stop`, { method: "POST" }); viewJournalCase(id); } }, "Остановить") : null,

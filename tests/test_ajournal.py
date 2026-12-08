@@ -61,7 +61,6 @@ def test_full_case_follows_method(users, admin, monkeypatch):
     monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
     monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"x": 6}'}, []))
     usage_before = db.one("SELECT COUNT(*) n FROM usage")["n"]
-    assert users["sea"].post("/api/aj/cases", json={"text": "Расследуй компанию Альфа"}).status_code == 403
     cid = admin.post("/api/aj/cases", json={"text": "Расследуй компанию Альфа", "kind": "outside"}).json()["id"]
     run_all()
     c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
@@ -124,3 +123,18 @@ def test_failures_stop_case_and_resume(admin, monkeypatch):
     assert admin.post(f"/api/aj/cases/{cid}/resume").status_code == 200
     assert admin.post(f"/api/aj/cases/{cid}/stop").status_code == 200
     assert admin.delete(f"/api/aj/cases/{cid}").status_code == 200
+
+
+def test_everyone_can_order_with_queue_limit(users, admin, monkeypatch):
+    u, other = users["rail"], users["sea"]
+    ids = [u.post("/api/aj/cases", json={"text": f"Компания {i}"}).json()["id"] for i in range(2)]
+    assert u.post("/api/aj/cases", json={"text": "Третья"}).status_code == 429
+    assert other.post(f"/api/aj/cases/{ids[0]}/stop").status_code == 403
+    assert other.delete(f"/api/aj/cases/{ids[0]}").status_code == 403
+    assert u.get(f"/api/aj/cases/{ids[0]}").json()["can_manage"] is True
+    assert other.get(f"/api/aj/cases/{ids[0]}").json()["can_manage"] is False
+    assert u.post(f"/api/aj/cases/{ids[0]}/stop").status_code == 200
+    assert u.post("/api/aj/cases", json={"text": "Теперь можно"}).status_code == 200
+    assert u.put("/api/aj/settings", json={"limit_usd": 1000}).status_code == 403
+    for cid in [*ids, *[c["id"] for c in u.get("/api/aj").json()["cases"]]]:
+        admin.delete(f"/api/aj/cases/{cid}")

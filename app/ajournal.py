@@ -33,6 +33,7 @@ PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "model": 
                "write": "Текст", "review": "Редактура", "done": "Выпуск"}
 AGENTS = {"detective": "Детектив", "journalist": "Журналист", "eva": "Ева", "system": "Редакция"}
 MAX_CONCEPTS, MAX_MODELS, MAX_FIELD = 12, 3, 5
+MAX_OPEN_PER_USER = 2
 DEFAULT_LIMIT = 100.0
 
 SCHEMA = """
@@ -641,7 +642,7 @@ def _case_public(c):
     prog = {k: [sum(1 for x in plan.get(k, []) if x.get("status") in ("done", "failed")), len(plan.get(k, []))] for k in ("concepts", "models", "field")}
     return {"id": c["id"], "title": c["title"], "order": c["order_text"], "kind": c["kind"], "status": c["status"], "phase": c["phase"],
             "spent": round(c["spent"], 2), "created_at": c["created_at"], "updated_at": c["updated_at"], "progress": prog,
-            "issue_id": plan.get("issue_id")}
+            "issue_id": plan.get("issue_id"), "author": (db.one("SELECT email FROM users WHERE id=?", (c["created_by"],)) or {}).get("email")}
 
 
 def mount(app, current_user, admin_user):
@@ -675,12 +676,25 @@ def mount(app, current_user, admin_user):
             if r["agent"] in team:
                 team[r["agent"]]["kinds"][r["kind"]] = r["n"]
         return {"case": _case_public(c), "plan": plan, "log": log_rows, "team": team,
+                "can_manage": u["role"] == "admin" or c["created_by"] == u["id"],
                 "tools": db.q("SELECT id,name,purpose,ok,created_at FROM aj_tools WHERE case_id=? ORDER BY id", (cid,)),
                 "evidence": db.q("SELECT * FROM aj_evidence WHERE case_id=? ORDER BY id", (cid,)),
                 "engine": db.get_setting("aj_engine") or {}}
 
+    def own_or_admin(cid, u):
+        c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
+        if not c:
+            raise HTTPException(404, "Дело не найдено")
+        if u["role"] != "admin" and c["created_by"] != u["id"]:
+            raise HTTPException(403, "Это дело заказал другой пользователь")
+        return c
+
     @app.post("/api/aj/cases")
-    def aj_order(b: OrderIn, u=Depends(admin_user)):
+    def aj_order(b: OrderIn, u=Depends(current_user)):
+        if u["role"] != "admin":
+            open_n = db.one("SELECT COUNT(*) n FROM aj_cases WHERE created_by=? AND status IN ('queued','active')", (u["id"],))["n"]
+            if open_n >= MAX_OPEN_PER_USER:
+                raise HTTPException(429, f"У вас уже {open_n} дела в работе. Новое можно заказать, когда одно из них выйдет.")
         t = time.time()
         title = re.sub(r"\s+", " ", b.text.strip())[:90]
         cid = db.run("INSERT INTO aj_cases(title,order_text,kind,status,phase,plan,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -689,15 +703,16 @@ def mount(app, current_user, admin_user):
         return {"id": cid}
 
     @app.post("/api/aj/cases/{cid}/stop")
-    def aj_stop(cid: int, u=Depends(admin_user)):
+    def aj_stop(cid: int, u=Depends(current_user)):
+        own_or_admin(cid, u)
         db.run("UPDATE aj_cases SET status='stopped' WHERE id=? AND status IN ('active','queued')", (cid,))
         log(cid, "system", "stop", "Дело остановлено по решению заказчика.")
         return {"ok": True}
 
     @app.post("/api/aj/cases/{cid}/resume")
-    def aj_resume(cid: int, u=Depends(admin_user)):
-        c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
-        if not c or c["status"] not in ("stopped", "failed"):
+    def aj_resume(cid: int, u=Depends(current_user)):
+        c = own_or_admin(cid, u)
+        if c["status"] not in ("stopped", "failed"):
             raise HTTPException(400, "Это дело не остановлено")
         plan = json.loads(c["plan"] or "{}")
         plan["errors"] = 0
@@ -706,7 +721,8 @@ def mount(app, current_user, admin_user):
         return {"ok": True}
 
     @app.delete("/api/aj/cases/{cid}")
-    def aj_case_del(cid: int, u=Depends(admin_user)):
+    def aj_case_del(cid: int, u=Depends(current_user)):
+        own_or_admin(cid, u)
         for t in ("aj_log", "aj_evidence", "aj_tools", "aj_issues"):
             db.run(f"DELETE FROM {t} WHERE case_id=?", (cid,))
         db.run("DELETE FROM aj_cases WHERE id=?", (cid,))
