@@ -72,6 +72,15 @@ CREATE TABLE IF NOT EXISTS aj_usage (
 
 def init():
     db.conn().executescript(SCHEMA)
+    # разово: дела, остановленные из-за неразобранного JSON (исправлено 08.12.2026), возвращаем в очередь
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_requeue_json_v1','true')")
+    if cur.rowcount == 1:
+        for c in db.q("SELECT id, plan FROM aj_cases WHERE status='failed'"):
+            if db.one("SELECT 1 FROM aj_log WHERE case_id=? AND text LIKE '%не в формате JSON%'", (c["id"],)):
+                plan = json.loads(c["plan"] or "{}")
+                plan["errors"] = 0
+                db.run("UPDATE aj_cases SET status='queued', plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), c["id"]))
+                log(c["id"], "system", "start", "Сбой формата ответа исправлен — дело возвращено в работу с того же этапа.")
 
 
 class Stop(Exception):
@@ -133,16 +142,29 @@ def _clean_url(u):
 
 
 def parse_json(text):
-    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text or "", re.S)
-    raw = m.group(1) if m else (text or "")[(text or "").find("{"):(text or "").rfind("}") + 1]
-    try:
-        v = json.loads(raw)
-        return v if isinstance(v, dict) else None
-    except (ValueError, TypeError):
-        return None
+    """JSON из ответа агента. Терпит переносы строк внутри строк и висячие запятые."""
+    text = text or ""
+    cands = [m.group(1) for m in re.finditer(r"```json\s*(\{.*?\})\s*```", text, re.S)]
+    if "{" in text:
+        cands.append(text[text.find("{"):text.rfind("}") + 1])
+    for raw in cands:
+        for fix in (lambda x: x, lambda x: re.sub(r",\s*([}\]])", r"\1", x)):
+            try:
+                v = json.loads(fix(raw), strict=False)
+                if isinstance(v, dict):
+                    return v
+            except (ValueError, TypeError):
+                continue
+    return None
 
 
-def llm(case_id, agent, task, web=False, effort="medium", max_out=8000):
+def fence(text, langs=("python", "py")):
+    """Последний блок ```язык …``` из ответа — длинный код и текст держим вне JSON."""
+    blocks = re.findall(r"```(?:%s)[ \t]*\n(.*?)\n```" % "|".join(langs), text or "", re.S)
+    return blocks[-1].strip() if blocks else ""
+
+
+def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_code=False):
     """Один шаг агента. Возвращает (dict, найденные ссылки). Тратит бюджет редакции, не платформы."""
     from . import ai
     if db.get_setting("aj_paused", False):
@@ -159,19 +181,21 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=8000):
     if web:
         kw["tools"] = [{"type": "web_search"}]
         kw["include"] = ["web_search_call.action.sources"]
-    try:
-        r = cl.responses.create(**kw)
-    except Exception as e:  # noqa: BLE001 — если API не принимает список источников, работаем по ссылкам из ответа
-        if not web or "include" not in str(e).lower():
-            raise
-        kw.pop("include", None)
-        r = cl.responses.create(**kw)
-    items = [o.model_dump() if hasattr(o, "model_dump") else o for o in (r.output or [])]
-    usage = r.usage.model_dump() if getattr(r, "usage", None) is not None and hasattr(r.usage, "model_dump") else (getattr(r, "usage", None) or {})
-    cost = ai._cost(mk, usage, items)[0]
-    db.run("INSERT INTO aj_usage(ts,case_id,agent,model,cost) VALUES(?,?,?,?,?)", (time.time(), case_id, agent, ai.models()[mk]["id"], cost))
-    if case_id:
-        db.run("UPDATE aj_cases SET spent=spent+? WHERE id=?", (cost, case_id))
+    def call(kw):
+        try:
+            return cl.responses.create(**kw)
+        except Exception as e:  # noqa: BLE001 — если API не принимает список источников, работаем по ссылкам из ответа
+            if not web or "include" not in str(e).lower():
+                raise
+            kw.pop("include", None)
+            return cl.responses.create(**kw)
+    r = call(kw)
+    if getattr(r, "status", "") == "incomplete" and "max_output" in str(getattr(r, "incomplete_details", "") or ""):
+        _charge(case_id, agent, mk, r)       # обрезанный ответ тоже стоит денег
+        kw["max_output_tokens"] = min(64000, max_out * 3)
+        kw["reasoning"] = {"effort": {"high": "medium", "medium": "low"}.get(effort, "low")}
+        r = call(kw)
+    items = _charge(case_id, agent, mk, r)
     urls = {}
     for it in items:
         if it.get("type") == "web_search_call":
@@ -187,9 +211,25 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=8000):
     text = getattr(r, "output_text", None) or "".join(
         p.get("text", "") for it in items if it.get("type") == "message" for p in (it.get("content") or []))
     out = parse_json(text)
-    if out is None:
-        raise ValueError("Агент вернул ответ не в формате JSON")
+    if out is None and not want_code:
+        raise ValueError("Агент вернул ответ не в формате JSON" + (" (ответ обрезан по длине)" if getattr(r, "status", "") == "incomplete" else ""))
+    if want_code:
+        out = out or {}
+        out["_code"] = fence(text) or str(out.get("code") or "")
+        out["_md"] = fence(text, ("markdown", "md")) or str(out.get("body_md") or "")
+        out["_raw"] = text[-3000:]
     return out, urls
+
+
+def _charge(case_id, agent, mk, r):
+    from . import ai
+    items = [o.model_dump() if hasattr(o, "model_dump") else o for o in (r.output or [])]
+    usage = r.usage.model_dump() if getattr(r, "usage", None) is not None and hasattr(r.usage, "model_dump") else (getattr(r, "usage", None) or {})
+    cost = ai._cost(mk, usage, items)[0]
+    db.run("INSERT INTO aj_usage(ts,case_id,agent,model,cost) VALUES(?,?,?,?,?)", (time.time(), case_id, agent, ai.models()[mk]["id"], cost))
+    if case_id:
+        db.run("UPDATE aj_cases SET spent=spent+? WHERE id=?", (cost, case_id))
+    return items
 
 
 # ---------- память редакции ----------
@@ -353,7 +393,7 @@ JSON:
 Подтверждённых ссылками фактов: {len(facts)}, отброшено без ссылки: {len(dropped)}. Источники: {', '.join(sorted({urlsplit(f['source_url']).netloc for f in facts}))}
 Проверь: это основы (а не новости и слухи о {plan.get('target')})? Хватит ли этого, чтобы потом считать?
 JSON: {{"say": "реплика Евы", "ok": true, "fix": "что доработать, если ok=false"}}"""
-    rv, _ = llm(c["id"], "eva", review_task, web=False, effort="low", max_out=1500)
+    rv, _ = llm(c["id"], "eva", review_task, web=False, effort="low", max_out=4000)
     if not rv.get("ok") and not todo.get("fix") and (len(facts) < 3 or rv.get("fix")):
         todo["fix"] = str(rv.get("fix") or "Нужны факты с прямыми ссылками на первоисточники.")[:500]
         log(c["id"], "eva", "gate", rv.get("say") or "Переделай.", {"fix": todo["fix"]})
@@ -402,17 +442,18 @@ def step_model(c, plan):
 ЗАМЕТКИ РЕДАКЦИИ:
 {case_notes(plan)}
 
-Код: Python 3 без сети и без чтения файлов. В начале словарь params, затем расчёт, в конце print(json.dumps(result, ensure_ascii=False)) — result с ключевыми числами и единицами. Можно построить 1–2 графика matplotlib (подписи по-русски) и сохранить в out/имя.png.
-
-JSON:
+Ответ — ДВА блока подряд.
+Первый — ```json с описанием модели (без кода):
 {{"say": "реплика Детектива",
  "name": "{todo['name']}",
  "purpose": "что считает и какой вывод проверяет",
  "how": "как работает модель — простыми словами для читателей журнала, 1–3 абзаца",
- "params": [{{"name": "параметр", "value": "значение", "unit": "единицы", "basis": "заметка «…»: факт / или допущение: почему"}}],
- "code": "python-код"}}"""
-    out, _ = llm(c["id"], "detective", task, web=False, effort="high", max_out=12000)
-    code = str(out.get("code") or "")
+ "params": [{{"name": "параметр", "value": "значение", "unit": "единицы", "basis": "заметка «…»: факт / или допущение: почему"}}]}}
+Второй — ```python с кодом модели: Python 3 без сети и без чтения файлов. В начале словарь params, затем расчёт, в конце print(json.dumps(result, ensure_ascii=False)) — result с ключевыми числами и единицами. Можно построить 1–2 графика matplotlib (подписи по-русски) и сохранить в out/имя.png. Код короткий и ясный, до 150 строк."""
+    out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000, want_code=True)
+    code = out.get("_code") or ""
+    if not code.strip():
+        raise ValueError("Детектив не прислал код модели")
     if "import json" not in code:
         code = "import json\n" + code
     res, files = run_code(code)
@@ -486,7 +527,7 @@ JSON:
 {{"say": "реплика Детектива",
  "checks": [{{"claim": "что заявлено", "model_says": "что даёт расчёт", "verdict": "сходится|расходится|нельзя проверить", "comment": "почему"}}],
  "findings": [{{"text": "находка «А ты знал?»", "label": "факт|расчёт|версия", "basis": "на чём держится"}}]}}"""
-    out, _ = llm(c["id"], "detective", task, web=False, effort="high", max_out=10000)
+    out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000)
     plan["checks"] = [x for x in (out.get("checks") or []) if isinstance(x, dict)][:30]
     plan["findings"] = [x for x in (out.get("findings") or []) if isinstance(x, dict)][:20]
     log(c["id"], "detective", "say", out.get("say") or "Сверил.")
@@ -535,11 +576,14 @@ def step_write(c, plan):
 
 Правила текста: каждое утверждение помечено [факт] (со ссылкой), [расчёт] (из нашей модели) или [версия] (наша гипотеза, так и сказано). Ссылки — только из улик и заметок выше. Люди — только в публичной роли. Структура: заголовок «А ты знал, что…», лид, разделы «С чего мы начали», «Что говорит физика и арифметика», «Что пишут и что утекло», «Где не сходится», «Что это значит», «Как мы считали» (кратко о моделях), «Источники».
 
-JSON: {{"say": "реплика Журналиста", "title": "заголовок", "lead": "лид 2–3 предложения", "body_md": "текст в Markdown"}}"""
-    out, _ = llm(c["id"], "journalist", task, web=False, effort="high", max_out=14000)
+Ответ — ДВА блока подряд. Первый — ```json: {{"say": "реплика Журналиста", "title": "заголовок", "lead": "лид 2–3 предложения"}}
+Второй — ```markdown с полным текстом выпуска."""
+    out, _ = llm(c["id"], "journalist", task, web=False, effort="medium", max_out=32000, want_code=True)
+    if not out.get("_md"):
+        raise ValueError("Журналист не прислал текст выпуска")
     urls = known_urls(c["id"], plan)
     plan["draft"] = {"title": str(out.get("title") or plan.get("target"))[:200], "lead": str(out.get("lead") or "")[:1200],
-                     "body": strip_unknown_links(str(out.get("body_md") or ""), urls)[:60000]}
+                     "body": strip_unknown_links(out["_md"], urls)[:60000]}
     log(c["id"], "journalist", "say", out.get("say") or "Текст готов.")
     log(c["id"], "journalist", "draft", f"Черновик: «{plan['draft']['title']}».")
     save_plan(c, plan, "review")
@@ -555,7 +599,7 @@ def step_review(c, plan):
 
 Чек-лист: (1) каждое утверждение помечено [факт]/[расчёт]/[версия]; (2) у фактов есть ссылки; (3) версии не выданы за факты; (4) нет частных лиц и личной жизни, люди — только в публичной роли; (5) утечки — только опубликованные; (6) расчёты опираются на модели редакции; (7) нет готовых обвинений в преступлениях без решения суда или официального документа.
 JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что исправить"]}}"""
-    out, _ = llm(c["id"], "eva", task, web=False, effort="medium", max_out=3000)
+    out, _ = llm(c["id"], "eva", task, web=False, effort="low", max_out=6000)
     if not out.get("ok") and not plan.get("revised"):
         plan["fixes"] = [str(x)[:300] for x in (out.get("fixes") or [])][:10] or ["Проверь пометки и ссылки"]
         plan["revised"] = True

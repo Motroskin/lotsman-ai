@@ -11,7 +11,7 @@ NEWS = "https://example-news.org/company/report-2026"
 
 
 def fake_factory(calls):
-    def fake(case_id, agent, task, web=False, effort="medium", max_out=8000):
+    def fake(case_id, agent, task, web=False, effort="medium", max_out=8000, want_code=False):
         phase = db.one("SELECT phase FROM aj_cases WHERE id=?", (case_id,))["phase"]
         has_model = bool(db.one("SELECT 1 FROM aj_tools WHERE case_id=? AND ok=1", (case_id,)))
         calls.append({"agent": agent, "web": web, "phase": phase, "has_model": has_model, "task": task})
@@ -32,7 +32,7 @@ def fake_factory(calls):
             assert "−162" in task, "модель строится по заметкам редакции"
             return {"say": "Считаю.", "name": "Оборот флота", "purpose": "рейсы", "how": "делим год на рейс",
                     "params": [{"name": "v", "value": "19", "unit": "уз", "basis": "допущение"}],
-                    "code": "params={'a': 2}\nresult={'x': params['a'] * 3}\nprint(json.dumps(result))"}, {}
+                    "_code": "params={'a': 2}\nresult={'x': params['a'] * 3}\nprint(json.dumps(result))"}, {}
         if "Теперь твой выход: поле" in task:
             return {"say": "В поле.", "evidence": [
                 {"claim": "Компания заявила вывоз 20 млн т", "source_url": NEWS, "source_name": "Новости", "date": "2026-11-01", "kind": "media", "reliability": "medium"},
@@ -42,7 +42,7 @@ def fake_factory(calls):
                     "findings": [{"text": "Флота не хватает", "label": "расчёт", "basis": "модель"}]}, {}
         if "Пиши выпуск" in task:
             return {"say": "Пишу.", "title": "А ты знал, что флота не хватает?", "lead": "Лид.",
-                    "body_md": f"[факт] Заявлено 20 млн т ([источник]({NEWS})). [версия] См. также [чужое](https://fake.example/a) и https://fake.example/b"}, {}
+                    "_md": f"[факт] Заявлено 20 млн т ([источник]({NEWS})). [версия] См. также [чужое](https://fake.example/a) и https://fake.example/b"}, {}
         if "Проверь выпуск" in task:
             return {"say": "Выпускаем.", "ok": True}, {}
         raise AssertionError("неожиданный шаг: " + task[:80])
@@ -138,3 +138,34 @@ def test_everyone_can_order_with_queue_limit(users, admin, monkeypatch):
     assert u.put("/api/aj/settings", json={"limit_usd": 1000}).status_code == 403
     for cid in [*ids, *[c["id"] for c in u.get("/api/aj").json()["cases"]]]:
         admin.delete(f"/api/aj/cases/{cid}")
+
+
+def test_parse_tolerates_real_model_output():
+    raw = 'Вот описание:\n```json\n{"say": "Считаю", "how": "строка\nс переносом", "params": [1, 2,],}\n```\n```python\nimport json\nprint(json.dumps({"a": "b"}))\n```'
+    out = ajournal.parse_json(raw)
+    assert out["say"] == "Считаю" and out["params"] == [1, 2]
+    assert ajournal.fence(raw).startswith("import json")
+    assert ajournal.fence("```markdown\n# Заголовок\nтекст\n```", ("markdown", "md")) == "# Заголовок\nтекст"
+
+
+def test_llm_retries_cut_off_answer(monkeypatch):
+    from types import SimpleNamespace as NS
+    from app import ai
+    calls = []
+
+    class R:
+        def __init__(self, status, text):
+            self.status, self.output_text, self.output = status, text, []
+            self.incomplete_details = NS(reason="max_output_tokens") if status == "incomplete" else None
+            self.usage = None
+
+    class Client:
+        class responses:
+            @staticmethod
+            def create(**kw):
+                calls.append(kw)
+                return R("incomplete", '```json\n{"say": "обре') if len(calls) == 1 else R("completed", '```json\n{"say": "готово"}\n```')
+    monkeypatch.setattr(ai, "client", lambda: Client)
+    monkeypatch.setattr(ai, "_cost", lambda *a: (0.01, {}))
+    out, _ = ajournal.llm(None, "eva", "задача", max_out=1000, effort="high")
+    assert out["say"] == "готово" and calls[1]["max_output_tokens"] == 3000 and calls[1]["reasoning"]["effort"] == "medium"
