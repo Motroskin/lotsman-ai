@@ -199,8 +199,13 @@ def norm_topic(t):
 
 
 def log(case_id, agent, kind, text, data=None, cost=0.0):
+    data = dict(data or {})
+    if case_id and "ph" not in data:
+        row = db.one("SELECT phase FROM aj_cases WHERE id=?", (case_id,))
+        if row:
+            data["ph"] = row["phase"]
     db.run("INSERT INTO aj_log(case_id,agent,kind,text,data,cost,created_at) VALUES(?,?,?,?,?,?,?)",
-           (case_id, agent, kind, (text or "").strip()[:6000] or "…", json.dumps(data or {}, ensure_ascii=False), cost, time.time()))
+           (case_id, agent, kind, (text or "").strip()[:6000] or "…", json.dumps(data, ensure_ascii=False), cost, time.time()))
     if case_id:
         db.run("UPDATE aj_cases SET updated_at=? WHERE id=?", (time.time(), case_id))
 
@@ -662,7 +667,14 @@ def mount(app, current_user, admin_user):
         log_rows = db.q("SELECT id,agent,kind,text,data,created_at FROM aj_log WHERE case_id=? AND id>? ORDER BY id", (cid, after))
         for r in log_rows:
             r["data"] = json.loads(r["data"] or "{}")
-        return {"case": _case_public(c), "plan": plan, "log": log_rows,
+        team = {a: {"cost": 0.0, "calls": 0, "kinds": {}} for a in ("eva", "detective", "journalist")}
+        for r in db.q("SELECT agent, COUNT(*) n, COALESCE(SUM(cost),0) s FROM aj_usage WHERE case_id=? GROUP BY agent", (cid,)):
+            if r["agent"] in team:
+                team[r["agent"]].update(cost=round(r["s"], 3), calls=r["n"])
+        for r in db.q("SELECT agent, kind, COUNT(*) n FROM aj_log WHERE case_id=? GROUP BY agent, kind", (cid,)):
+            if r["agent"] in team:
+                team[r["agent"]]["kinds"][r["kind"]] = r["n"]
+        return {"case": _case_public(c), "plan": plan, "log": log_rows, "team": team,
                 "tools": db.q("SELECT id,name,purpose,ok,created_at FROM aj_tools WHERE case_id=? ORDER BY id", (cid,)),
                 "evidence": db.q("SELECT * FROM aj_evidence WHERE case_id=? ORDER BY id", (cid,)),
                 "engine": db.get_setting("aj_engine") or {}}

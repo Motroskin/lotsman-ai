@@ -92,13 +92,113 @@ function ajOrderBox(d) {
 function ajCaseCard(c) {
   const p = c.progress;
   return h("a", { class: "aj-case", href: "#/journal/case/" + c.id },
-    h("div", { class: "aj-case-top" }, h("b", {}, c.title), h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status] || c.status)),
+    h("div", { class: "aj-case-top" }, h("b", {}, c.title),
+      c.status === "active" ? h("span", { class: "aj-mini", title: "Сейчас работает: " + AJ_WHO[AJ_LEAD[c.phase] || "eva"][0] },
+        ...["eva", "detective", "journalist"].map(a => h("span", { class: `aj-av sm a-${a}` + (AJ_LEAD[c.phase] === a ? " on" : "") }, AJ_WHO[a][1]))) : null,
+      h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status] || c.status)),
     ajPhaseTrack(c.phase, c.status),
     h("small", {}, `понятия ${p.concepts[0]}/${p.concepts[1]} · модели ${p.models[0]}/${p.models[1]} · поле ${p.field[0]}/${p.field[1]} · ${nf(c.spent, 2)} $`
       + (c.kind === "outside" ? " · взгляд извне" : "")));
 }
 
-/* ---------- дело: журнал работы редакции ---------- */
+/* ---------- дело: редакция за работой ---------- */
+const AJ_ROLE = {
+  eva: "Метод: план, порядок изучения, проверка. Пускает в новости только после моделей.",
+  detective: "Физика и расчёт: учит основы с нуля, строит модели, сверяет улики с цифрами.",
+  journalist: "Поле и текст: отчёты, новости, опубликованные утечки; пишет выпуск.",
+};
+const AJ_LEAD = { brief: "eva", study: "detective", model: "detective", field: "journalist", check: "detective", write: "journalist", review: "eva" };
+
+function ajDoing(agent, c, P) {
+  if (c.status === "done") return { t: { eva: "Выпуск проверен и опубликован", detective: "Расчёты сданы в выпуск", journalist: "Выпуск написан" }[agent], on: false };
+  if (c.status === "failed" || c.status === "stopped") return { t: "Дело остановлено", on: false };
+  if (c.status === "queued") return { t: "Ждёт своей очереди", on: false };
+  const todo = k => (P[k] || []).find(x => x.status === "todo");
+  const ph = c.phase, lead = AJ_LEAD[ph] === agent;
+  const map = {
+    brief: { eva: "Разбирается, что за объект, и составляет план", detective: "Ждёт план от Евы", journalist: "Ждёт план от Евы" },
+    study: { detective: todo("concepts") ? `Изучает с нуля «${todo("concepts").name}»` : "Дочитывает основы", eva: "Проверяет каждую заметку: основы, а не новости",
+      journalist: "Рвётся в поле — Ева не пускает, пока нет модели" },
+    model: { detective: todo("models") ? `Строит модель «${todo("models").name}»` : "Досчитывает модели", eva: "Ждёт посчитанную модель, чтобы открыть поле",
+      journalist: "Ждёт: новости только после моделей" },
+    field: { journalist: todo("field") ? `В поле: «${todo("field").query}»` : "Возвращается с поля", detective: "Держит модели под рукой для сверки",
+      eva: "Следит, чтобы у каждой улики была ссылка" },
+    check: { detective: "Сверяет улики с расчётами", journalist: "Ждёт находки для текста", eva: "Ждёт сверку" },
+    write: { journalist: "Пишет выпуск", detective: "Передал расчёты Журналисту", eva: "Готовит чек-лист редактуры" },
+    review: { eva: "Проверяет выпуск по чек-листу", detective: "Ждёт решения Евы", journalist: "Ждёт решения Евы" },
+  };
+  return { t: (map[ph] || {})[agent] || "", on: lead };
+}
+
+function ajTeam(data) {
+  const c = data.case, P = data.plan || {}, T = data.team || {};
+  const k = (a, x) => (T[a]?.kinds?.[x]) || 0;
+  const stats = {
+    eva: [["планов", k("eva", "plan")], ["решений у ворот", k("eva", "gate")]],
+    detective: [["заметок", k("detective", "note")], ["моделей", k("detective", "tool")], ["сверок", k("detective", "check")]],
+    journalist: [["выходов в поле", k("journalist", "evidence")], ["улик", data.evidence.length], ["черновиков", k("journalist", "draft")]],
+  };
+  return h("section", { class: "aj-team", "aria-label": "Редакция за работой" }, ...["eva", "detective", "journalist"].map(a => {
+    const d = ajDoing(a, c, P);
+    return h("div", { class: `aj-agent a-${a}` + (d.on ? " on" : "") },
+      h("div", { class: "aj-agent-top" }, h("span", { class: "aj-av big" }, AJ_WHO[a][1]),
+        h("div", {}, h("b", {}, AJ_WHO[a][0]), h("small", {}, AJ_ROLE[a]))),
+      h("p", { class: "aj-doing" }, h("i", { class: "dot" }), d.t),
+      h("div", { class: "aj-agent-stats" }, ...stats[a].map(([l, n]) => h("span", {}, h("b", {}, n), " " + l)),
+        h("span", { class: "cost", title: "Сколько потратил этот агент на дело" }, nf(T[a]?.cost || 0, 2) + " $")));
+  }));
+}
+
+function ajLanes(rows) {
+  const ev = rows.filter(r => r.agent !== "system");
+  const lanes = ["eva", "detective", "journalist"], LH = 34, top = 22, left = 92;
+  const avail = Math.max(560, Math.min(1060, (document.querySelector(".aj")?.clientWidth || 1000) - 8));
+  const step = Math.max(18, Math.min(44, (avail - left - 30) / Math.max(1, ev.length)));
+  const W = Math.max(avail, left + 30 + ev.length * step), H = top + LH * 3 + 8;
+  const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "aj-lanes-svg", role: "img", "aria-label": "Кто из агентов и когда работал над делом" });
+  const y = a => top + LH * lanes.indexOf(a) + LH / 2, x = i => left + 10 + i * step;
+  let i0 = 0;
+  for (let i = 1; i <= ev.length; i++) {      // полосы этапов
+    const ph = ev[i0]?.data?.ph;
+    if (i === ev.length || ev[i]?.data?.ph !== ph) {
+      if (ph) {
+        const x0 = x(i0) - step / 2, x1 = x(i - 1) + step / 2;
+        svg.append(svgEl("rect", { x: x0, y: top - 4, width: x1 - x0, height: LH * 3 + 8, class: "band b-" + (lanes.indexOf(AJ_LEAD[ph]) + 1) }));
+        if (x1 - x0 > 46) svg.append(svgEl("text", { x: x0 + 4, y: top - 8, class: "ph" }, document.createTextNode(AJ_PH[ph] || ph)));
+      }
+      i0 = i;
+    }
+  }
+  lanes.forEach(a => {
+    svg.append(svgEl("line", { x1: left, x2: W - 6, y1: y(a), y2: y(a), class: "lane l-" + a }));
+    svg.append(svgEl("text", { x: 6, y: y(a) + 4, class: "who w-" + a }, document.createTextNode(AJ_WHO[a][0])));
+  });
+  ev.forEach((r, i) => {                       // передача хода между «людьми»
+    const p = ev[i - 1];
+    if (p && p.agent !== r.agent) {
+      const x0 = x(i - 1), y0 = y(p.agent), x1 = x(i), y1 = y(r.agent), mx = (x0 + x1) / 2;
+      svg.append(svgEl("path", { d: `M${x0} ${y0} C${mx} ${y0} ${mx} ${y1} ${x1} ${y1}`, class: "hand h-" + p.agent }));
+    }
+  });
+  ev.forEach((r, i) => {
+    const cx = x(i), cy = y(r.agent), cls = `pt a-${r.agent} k-${r.kind}`;
+    const shape = r.kind === "note" ? svgEl("rect", { x: cx - 5, y: cy - 5, width: 10, height: 10, rx: 2, class: cls })
+      : r.kind === "tool" ? svgEl("path", { d: `M${cx} ${cy - 7} L${cx + 7} ${cy} L${cx} ${cy + 7} L${cx - 7} ${cy}Z`, class: cls })
+      : r.kind === "evidence" ? svgEl("path", { d: `M${cx} ${cy - 7} L${cx + 6.5} ${cy + 5} L${cx - 6.5} ${cy + 5}Z`, class: cls })
+      : r.kind === "gate" || r.kind === "plan" ? svgEl("circle", { cx, cy, r: 6, class: cls + " ring" })
+      : svgEl("circle", { cx, cy, r: r.kind === "say" ? 3.2 : 4.5, class: cls });
+    shape.append(svgEl("title", {}, document.createTextNode(`${AJ_WHO[r.agent][0]}: ${r.text}`)));
+    shape.style.cursor = "pointer";
+    shape.addEventListener("click", () => { const m = document.getElementById("ajm" + r.id); if (m) { m.scrollIntoView({ behavior: "smooth", block: "center" }); m.classList.add("flash"); setTimeout(() => m.classList.remove("flash"), 1400); } });
+    svg.append(shape);
+  });
+  return h("section", { class: "aj-lanes" },
+    h("div", { class: "aj-lanes-head" }, h("h2", { class: "aj-h2" }, "Как работала редакция"),
+      h("p", { class: "aj-legend2" }, h("span", {}, h("i", { class: "lg sq" }), "заметка"), h("span", {}, h("i", { class: "lg dm" }), "модель"),
+        h("span", {}, h("i", { class: "lg tr" }), "улики"), h("span", {}, h("i", { class: "lg rg" }), "решение Евы"), h("span", {}, h("i", { class: "lg ln" }), "передача хода"))),
+    h("div", { class: "aj-lanes-scroll" }, svg));
+}
+
 async function viewJournalCase(id) {
   ajStop();
   const box = pageWrap();
@@ -109,6 +209,8 @@ async function viewJournalCase(id) {
   const feed = h("div", { class: "aj-feed" });
   const side = h("aside", { class: "aj-plan" });
   const head = h("div", { class: "aj-case-head" });
+  const team = h("div"), lanes = h("div");
+  let all = [];
   AJ.last = 0;
   const paint = data => {
     const c = data.case, P = data.plan || {};
@@ -125,22 +227,26 @@ async function viewJournalCase(id) {
           if (!(await ask("Удалить дело?", "Удалятся журнал работы, модели, улики и выпуск этого дела. Заметки в записной книжке останутся.", "Удалить"))) return;
           await api(`/api/aj/cases/${id}`, { method: "DELETE" }); go("#/journal"); } }, icon("trash")) : null),
       ajPhaseTrack(c.phase, c.status));
+    ajFill(team, ajTeam(data));
     const item = (x, kind) => {
       const href = kind === "c" && x.note_id ? "#/journal/notes/" + x.note_id : kind === "m" && x.tool_id ? "#/journal/tool/" + x.tool_id : null;
       const st = x.status === "done" ? "✓" : x.status === "failed" ? "×" : "";
       const body = [h("i", { class: "ck " + (x.status || "todo") }, st), h("span", {}, x.name || x.query), x.reused ? h("small", {}, "из книжки") : null];
       return href ? h("a", { class: "aj-pi", href }, ...body) : h("div", { class: "aj-pi" }, ...body);
     };
+    const who = a => h("span", { class: "aj-own w-" + a, title: "Отвечает: " + AJ_WHO[a][0] }, AJ_WHO[a][1]);
     ajFill(side,
-      P.object ? h("div", { class: "aj-pblock" }, h("h3", {}, "Объект"), h("p", {}, P.object)) : null,
-      P.question ? h("div", { class: "aj-pblock" }, h("h3", {}, "Вопрос"), h("p", {}, P.question)) : null,
-      P.concepts ? h("div", { class: "aj-pblock" }, h("h3", {}, "Учёба"), ...P.concepts.map(x => item(x, "c"))) : null,
-      P.models ? h("div", { class: "aj-pblock" }, h("h3", {}, "Модели"), ...P.models.map(x => item(x, "m"))) : null,
-      P.field ? h("div", { class: "aj-pblock" }, h("h3", {}, "Поле"), ...P.field.map(x => item(x, "f")),
+      P.object ? h("div", { class: "aj-pblock" }, h("h3", {}, who("eva"), "Объект"), h("p", {}, P.object)) : null,
+      P.question ? h("div", { class: "aj-pblock" }, h("h3", {}, who("eva"), "Вопрос"), h("p", {}, P.question)) : null,
+      P.concepts ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Учёба"), ...P.concepts.map(x => item(x, "c"))) : null,
+      P.models ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Модели"), ...P.models.map(x => item(x, "m"))) : null,
+      P.field ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Поле"), ...P.field.map(x => item(x, "f")),
         data.evidence.length ? h("small", { class: "muted" }, `Улик со ссылками: ${data.evidence.length}`) : null) : null,
       !P.concepts ? h("p", { class: "note" }, "Ева составляет план: что изучить, что посчитать и где потом искать.") : null);
   };
   const addLog = rows => {
+    all = all.concat(rows);
+    ajFill(lanes, all.some(r => r.agent !== "system") ? ajLanes(all) : null);
     for (const r of rows) {
       AJ.last = Math.max(AJ.last, r.id);
       const [name, letter] = AJ_WHO[r.agent] || ["", "·"];
@@ -152,19 +258,21 @@ async function viewJournalCase(id) {
       if (r.data?.fix) extra.push(h("p", { class: "aj-fix" }, r.data.fix));
       if (r.data?.fixes) extra.push(h("ul", { class: "aj-fix" }, ...r.data.fixes.map(f => h("li", {}, f))));
       if (r.data?.findings?.length) extra.push(h("ul", { class: "aj-find" }, ...r.data.findings.map(f => h("li", {}, h("span", { class: "aj-lbl l-" + (f.label === "факт" ? "fact" : f.label === "расчёт" ? "calc" : "ver") }, f.label || "версия"), " ", f.text))));
-      feed.append(h("article", { class: `aj-msg a-${r.agent} k-${r.kind}` },
+      const prev = feed.lastElementChild;
+      const cont = prev && prev.dataset.agent === r.agent;
+      feed.append(h("article", { id: "ajm" + r.id, "data-agent": r.agent, class: `aj-msg a-${r.agent} k-${r.kind}` + (cont ? " cont" : "") },
         h("span", { class: "aj-av" }, letter),
-        h("div", {}, h("div", { class: "aj-who" }, h("b", {}, name), h("time", {}, fmtWhen(r.created_at))),
+        h("div", { class: "aj-bubble" }, cont ? null : h("div", { class: "aj-who" }, h("b", {}, name), h("time", {}, fmtWhen(r.created_at))),
           h("p", {}, r.text), extra.length ? h("div", { class: "aj-extra" }, ...extra) : null)));
     }
   };
-  ajFill(box, head, h("div", { class: "aj-case-body" }, h("section", {}, h("h2", { class: "aj-h2" }, "Журнал работы"), feed), side));
+  ajFill(box, head, team, lanes, h("div", { class: "aj-case-body" }, h("section", {}, h("h2", { class: "aj-h2" }, "Журнал работы"), feed), side));
   paint(d); addLog(d.log);
   if (!d.log.length) feed.append(h("p", { class: "note" }, "Редакция ещё не начала."));
   const live = c => c.status === "active" || c.status === "queued";
   if (live(d.case)) AJ.timer = setInterval(async () => {
     if (document.hidden || !location.hash.startsWith("#/journal/case/" + id)) return;
-    try { const n = await api(`/api/aj/cases/${id}?after=${AJ.last}`); paint(n); addLog(n.log); if (!live(n.case)) ajStop(); } catch (_) {}
+    try { const n = await api(`/api/aj/cases/${id}?after=${AJ.last}`); paint(n); if (n.log.length) addLog(n.log); if (!live(n.case)) ajStop(); } catch (_) {}
   }, 5000);
   PW.off = ajStop;
 }
