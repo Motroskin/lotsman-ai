@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, background, boards, cabinets, db, riskgame, security, workspace
+from . import ai, ajournal, background, boards, cabinets, db, riskgame, security, workspace
 
 BASE = Path(__file__).parent
 STATIC = BASE / "static"
@@ -26,6 +26,7 @@ ALLOWED_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".xlsx", ".xls"
 app = FastAPI(title="Лоцман", docs_url=None, redoc_url=None, openapi_url=None)
 db.init()
 riskgame.init()
+ajournal.init()
 
 PW_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
@@ -929,6 +930,7 @@ def run_builtin(slug: str, u=Depends(cab_user)):
 
 workspace.mount(app, cab_user, admin_user, builtins, readable_program)
 riskgame.mount(app, cab_user)
+ajournal.mount(app, current_user, admin_user)
 
 
 # ---------- библиотека опыта ----------

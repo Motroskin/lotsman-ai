@@ -1,0 +1,126 @@
+"""«А ты знал?»: порядок метода, проверка ссылок, отдельная память и бюджет, права."""
+import json
+
+import pytest
+
+from app import ajournal, db
+
+WIKI = "https://ru.wikipedia.org/wiki/Сжиженный_природный_газ"
+STD = "https://www.iso.org/standard/12345.html"
+NEWS = "https://example-news.org/company/report-2026"
+
+
+def fake_factory(calls):
+    def fake(case_id, agent, task, web=False, effort="medium", max_out=8000):
+        phase = db.one("SELECT phase FROM aj_cases WHERE id=?", (case_id,))["phase"]
+        has_model = bool(db.one("SELECT 1 FROM aj_tools WHERE case_id=? AND ok=1", (case_id,)))
+        calls.append({"agent": agent, "web": web, "phase": phase, "has_model": has_model, "task": task})
+        if "поставить расследование" in task:
+            return {"say": "Начнём с азов.", "target": "Компания Альфа", "object": "Производитель СПГ.",
+                    "question": "Сходится ли заявленный вывоз с флотом?", "concepts": [{"name": "СПГ", "why": "основа"}],
+                    "models": [{"name": "Оборот флота", "question": "сколько рейсов в год"}],
+                    "field": [{"query": "отчётность компании", "why": "заявленные объёмы"}], "hypotheses": ["вывоз завышен"]}, {WIKI: "СПГ"}
+        if "Изучи с нуля" in task:
+            return {"say": "Читаю.", "topic": "СПГ", "summary": "Газ, охлаждённый до жидкого состояния.",
+                    "facts": [{"text": "Температура хранения около −162 °C", "value": "-162", "unit": "°C", "source_url": WIKI + "?utm_source=x"},
+                              {"text": "Выдуманный факт", "value": "1", "unit": "", "source_url": "https://made-up.example/fact"}],
+                    "formulas": [{"name": "оборот", "expr": "T = 2L/v + t", "meaning": "плечо, скорость, стоянки"}],
+                    "new_concepts": [{"name": "Газовоз", "why": "чем возят"}]}, {ajournal._clean_url(WIKI): "СПГ", ajournal._clean_url(STD): "ISO"}
+        if "Детектив изучил понятие" in task:
+            return {"say": "Годится.", "ok": True}, {}
+        if "Построй расчётную модель" in task:
+            assert "−162" in task, "модель строится по заметкам редакции"
+            return {"say": "Считаю.", "name": "Оборот флота", "purpose": "рейсы", "how": "делим год на рейс",
+                    "params": [{"name": "v", "value": "19", "unit": "уз", "basis": "допущение"}],
+                    "code": "params={'a': 2}\nresult={'x': params['a'] * 3}\nprint(json.dumps(result))"}, {}
+        if "Теперь твой выход: поле" in task:
+            return {"say": "В поле.", "evidence": [
+                {"claim": "Компания заявила вывоз 20 млн т", "source_url": NEWS, "source_name": "Новости", "date": "2026-11-01", "kind": "media", "reliability": "medium"},
+                {"claim": "Слух без ссылки", "source_url": "https://rumor.example/x", "kind": "leak"}]}, {ajournal._clean_url(NEWS): "Новости"}
+        if "Сверь улики" in task:
+            return {"say": "Не сходится.", "checks": [{"claim": "20 млн т", "model_says": "6", "verdict": "расходится", "comment": "флота мало"}],
+                    "findings": [{"text": "Флота не хватает", "label": "расчёт", "basis": "модель"}]}, {}
+        if "Пиши выпуск" in task:
+            return {"say": "Пишу.", "title": "А ты знал, что флота не хватает?", "lead": "Лид.",
+                    "body_md": f"[факт] Заявлено 20 млн т ([источник]({NEWS})). [версия] См. также [чужое](https://fake.example/a) и https://fake.example/b"}, {}
+        if "Проверь выпуск" in task:
+            return {"say": "Выпускаем.", "ok": True}, {}
+        raise AssertionError("неожиданный шаг: " + task[:80])
+    return fake
+
+
+def run_all(max_ticks=40):
+    for _ in range(max_ticks):
+        if not ajournal.next_case():
+            return
+        ajournal.tick()
+
+
+def test_full_case_follows_method(users, admin, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
+    monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"x": 6}'}, []))
+    usage_before = db.one("SELECT COUNT(*) n FROM usage")["n"]
+    assert users["sea"].post("/api/aj/cases", json={"text": "Расследуй компанию Альфа"}).status_code == 403
+    cid = admin.post("/api/aj/cases", json={"text": "Расследуй компанию Альфа", "kind": "outside"}).json()["id"]
+    run_all()
+    c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
+    assert c["status"] == "done" and c["phase"] == "done", c
+    # порядок: в поле (новости) — только после посчитанной модели; учёба и модели — без новостей
+    field = [x for x in calls if "Теперь твой выход: поле" in x["task"]]
+    assert field and all(x["has_model"] and x["agent"] == "journalist" for x in field)
+    first_field = calls.index(field[0])
+    assert all("Изучи с нуля" not in x["task"] and "Построй расчётную модель" not in x["task"] for x in calls[first_field:])
+    assert all(not x["web"] for x in calls if "Построй расчётную модель" in x["task"])
+    # выдуманный факт без найденной ссылки не попал в записную книжку
+    note = db.one("SELECT * FROM aj_notes WHERE norm=?", (ajournal.norm_topic("СПГ"),))
+    facts = json.loads(note["facts"])
+    assert len(facts) == 1 and "162" in facts[0]["text"]
+    # новое понятие, найденное по ходу, добавлено в учёбу
+    plan = json.loads(c["plan"])
+    assert any(x["name"] == "Газовоз" and x["status"] == "done" for x in plan["concepts"])
+    # улика без ссылки отброшена; чужие ссылки вырезаны из текста
+    assert db.one("SELECT COUNT(*) n FROM aj_evidence WHERE case_id=?", (cid,))["n"] == 1
+    issue = users["sea"].get(f"/api/aj/issues/{plan['issue_id']}").json()
+    assert NEWS in issue["body"] and "fake.example" not in issue["body"]
+    # читатели видят выпуск и журнал работы
+    home = users["rail"].get("/api/aj").json()
+    assert any(i["id"] == plan["issue_id"] for i in home["issues"]) and home["admin"] is False
+    log = users["sea"].get(f"/api/aj/cases/{cid}").json()["log"]
+    assert {r["agent"] for r in log} >= {"eva", "detective", "journalist"}
+    # отдельная память: в расходы и поиск платформы ничего не попало
+    assert db.one("SELECT COUNT(*) n FROM usage")["n"] == usage_before
+    assert not any("СПГ" == it.get("title") for it in users["sea"].get("/api/search?q=СПГ").json().get("items", []))
+    # повторное дело переиспользует заметку, а не учит заново
+    calls.clear()
+    admin.post("/api/aj/cases", json={"text": "Ещё раз про Альфу"})
+    run_all()
+    assert sum(1 for x in calls if "Изучи с нуля" in x["task"]) == 0
+
+
+def test_budget_and_pause_stop_the_engine(admin, monkeypatch):
+    db.set_setting("aj_limit_usd", 0)
+    with pytest.raises(ajournal.Stop):
+        ajournal.llm(None, "eva", "x")
+    db.set_setting("aj_limit_usd", 100)
+    db.set_setting("aj_paused", True)
+    with pytest.raises(ajournal.Stop):
+        ajournal.llm(None, "eva", "x")
+    db.set_setting("aj_paused", False)
+    assert admin.put("/api/aj/settings", json={"limit_usd": 50, "paused": True}).status_code == 200
+    assert admin.get("/api/aj").json()["budget"]["limit"] == 50
+    admin.put("/api/aj/settings", json={"limit_usd": 100, "paused": False})
+
+
+def test_failures_stop_case_and_resume(admin, monkeypatch):
+    def boom(*a, **k):
+        raise ValueError("сеть")
+    monkeypatch.setattr(ajournal, "llm", boom)
+    cid = admin.post("/api/aj/cases", json={"text": "Компания Бета"}).json()["id"]
+    for _ in range(6):
+        if ajournal.next_case() and ajournal.next_case()["id"] == cid:
+            ajournal.tick()
+    assert db.one("SELECT status FROM aj_cases WHERE id=?", (cid,))["status"] == "failed"
+    assert admin.post(f"/api/aj/cases/{cid}/resume").status_code == 200
+    assert admin.post(f"/api/aj/cases/{cid}/stop").status_code == 200
+    assert admin.delete(f"/api/aj/cases/{cid}").status_code == 200

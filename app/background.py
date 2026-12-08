@@ -668,7 +668,8 @@ KB_SEED_DIRS = {"sea": os.path.join(os.path.dirname(__file__), "kb_seed"),
 
 
 # Документы, которые заменены новыми: их убираем из базы методик (и из векторного хранилища)
-KB_RETIRED = {"rail": ("03 Провозная плата — как устроен расчёт по 10-01.md",)}
+KB_RETIRED = {"rail": ("03 Провозная плата — как устроен расчёт по 10-01.md",),
+              "sea": ("06 Сценарное планирование и золотое сечение логистики.md",)}
 
 
 def retire_kb_once():
@@ -740,17 +741,6 @@ def _kb_loop():
 SEED_DIR = os.path.join(os.path.dirname(__file__), "community_seed")
 COMMUNITY_SEED = [
     # (флаг, файл, название, описание, прежние названия — их запись заменяется)
-    ("seed_icebreaker_v1", "icebreaker_dispatcher.html", "Ледокольный диспетчер",
-     "Имитационная модель ледокольных проводок по трассе: суда разных ледовых классов, переменный лёд, караваны, "
-     "восемь стратегий диспетчера и их сравнение на одном мире. Диаграмма «время — позиция», итоги по классам и ледоколам.",
-     ("Ледокольный диспетчер",)),
-    ("seed_flotometr_v2", "flotometr.html", "ФлотоМетр",
-     "Обратная судоцентрическая задача: по имеющемуся флоту (конвенционалы + Arc7), доступности и мощностям "
-     "перевалок, доле Китая и ледовой обстановке находит максимальный месячный вывоз Q и оптимальную раскладку "
-     "партий по маршрутам. Поле покрытия Nconv × Arc7 → Q с изолиниями, загрузка перевалок, маршруты, "
-     "предельный эффект +1 конвенционал / +1 Arc7, сценарии, экспорт SVG, партии/мес или MTPA. "
-     "Ключевые слова: флотометр, флот, номограмма, судосутки, перевалка, хаб, Arc7, конвенционал, вывоз.",
-     ("Флотометр", "ФлотоМетр")),
     ("seed_rail_stack_v1", "rail_port_stack.html", "Стык «вагон — склад — судно»",
      "Имитация по суткам: подход вагонов с неравномерностью, выгрузка на склад, накопление партии и погрузка судов у одного причала. "
      "Показывает, где теряется время — в очереди вагонов или у судна: вагоно-сутки ожидания, простой судов, заполнение склада. "
@@ -828,11 +818,26 @@ def seed_posts_once(admin_id):
         db.set_setting(flag, True)
 
 
+# Убраны из системы по решению владельца (декабрь 2026): их стартовые публикации удаляются.
+COMMUNITY_RETIRED = ("Ледокольный диспетчер", "ФлотоМетр", "Флотометр")
+
+
+def retire_community_once(admin_id):
+    if db.get_setting("retire_community_v1"):
+        return
+    marks = ",".join("?" * len(COMMUNITY_RETIRED))
+    for p in db.q(f"SELECT id FROM programs WHERE user_id=? AND shared=1 AND title IN ({marks})", (admin_id, *COMMUNITY_RETIRED)):
+        db.run("DELETE FROM program_versions WHERE program_id=?", (p["id"],))
+        db.run("DELETE FROM programs WHERE id=?", (p["id"],))
+    db.set_setting("retire_community_v1", True)
+
+
 def seed_community_once():
     """Публикует в библиотеке сообщества стартовые проекты от имени администратора (один раз на версию)."""
     admin = db.one("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")
     if not admin:
         return False
+    retire_community_once(admin["id"])
     for flag, fname, title, desc, old_titles, *rest in COMMUNITY_SEED:
         dom = rest[0] if rest else "sea"
         if db.get_setting(flag):
@@ -882,4 +887,6 @@ def start():
     threading.Thread(target=_vf_loop, daemon=True, name="vf").start()
     threading.Thread(target=_seed_loop, daemon=True, name="seed").start()
     threading.Thread(target=_kb_loop, daemon=True, name="kb").start()
+    from . import ajournal
+    ajournal.start_thread()
     return True

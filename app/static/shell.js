@@ -67,6 +67,7 @@ const NAV_GROUPS = [
   [["home", "Главная", "home", "g h"], ["chat", "Ассистент", "chat", "g a"], ["tools", "Проекты", "tools", "g p"], ["data", "Данные", "data", "g d"]],
   [["map", "Карта", "map", "g m"], ["scen", "Сценарии", "scen", "g s"]],
   [["regs", "Регламенты", "regs", "g r"], ["news", "Новости", "news", "g n"], ["knowledge", "Знания", "book", "g k"]],
+  [["journal", "А ты знал?", "quill", "g j"]],
 ];
 const SIDE_KEY = "lotsman.side";
 let $main, $side, $meter, $nav;
@@ -155,7 +156,7 @@ function route() {
   if (PW.off) { PW.off(); PW.off = null; }
   dropBgMaps(); $wb = null; $list = null;
   const titles = { home: "Главная", chat: "Ассистент", tools: "Проекты", data: "Данные", map: "Карта", scen: "Сценарии", regs: "Регламенты",
-    news: "Новости", knowledge: "Знания", account: "Аккаунт", admin: "Админка", code: "Код системы" };
+    news: "Новости", knowledge: "Знания", journal: "А ты знал?", account: "Аккаунт", admin: "Админка", code: "Код системы" };
   document.title = (titles[v] ? titles[v] + " — " : "") + "Лоцман";
   if (v === "home") return viewHome();
   if (v === "chat") return viewAssistant(parts[1] ? +parts[1] : null);
@@ -166,6 +167,8 @@ function route() {
   if (v === "scen") return parts[1] ? (parts[1][0] === "g" ? viewGame(+parts[1].slice(1)) : viewBoard(+parts[1])) : viewScenList(qs.get("m") === "game" ? "game" : "inv");
   if (v === "regs") return viewRegs(parts[1] ? decodeURIComponent(parts[1]) : null);
   if (v === "knowledge") return viewKnowledge(parts[1] || "kb", parts[2] ? +parts[2] : null);
+  if (v === "journal") return parts[1] === "case" ? viewJournalCase(+parts[2]) : parts[1] === "issue" ? viewJournalIssue(+parts[2])
+    : parts[1] === "notes" ? viewJournalNotes(parts[2] ? +parts[2] : null) : parts[1] === "tool" ? viewJournalTool(+parts[2]) : viewJournal();
   if (v === "account") return viewAccount();
   if (v === "admin" && S.user.role === "admin") return viewAdmin();
   if (v === "code" && S.user.role === "admin") return viewCode(parts.slice(1).join("/"));

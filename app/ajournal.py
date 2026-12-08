@@ -1,0 +1,767 @@
+"""«А ты знал?» — редакция из трёх ИИ-агентов: Детектив, Журналист и помощница Ева.
+
+Отдельная система со своей памятью: таблицы aj_*, свой бюджет, свои инструкции. Ничего не читает из
+остального Лоцмана (база методик, регламенты, проекты, новости кабинетов) и ничего туда не пишет.
+
+Метод (его держит код, а не только инструкции):
+  1. Постановка (Ева): что это за объект в самом общем виде и план — понятия, модели, направления поиска.
+  2. Учёба (Детектив): каждое понятие — с нуля по энциклопедиям, учебникам, стандартам. Новости запрещены.
+     Факт попадает в записную книжку, только если его ссылка действительно была найдена поиском на этом шаге.
+  3. Модели (Детектив): расчётные модели на Python по своим заметкам; считаются в локальном вычислителе без сети.
+  4. Ворота (Ева): в новости — только после того, как есть хотя бы одна посчитанная модель.
+  5. Поле (Журналист): отчётность, новости, опубликованные утечки, оценки аналитиков. Тоже только со ссылками.
+  6. Сверка (Детектив): что из заявленного сходится с физикой и арифметикой, а что нет.
+  7. Текст (Журналист) и редактура (Ева): каждое утверждение помечено как факт, расчёт или версия.
+Агенты «ничего не знают»: любое утверждение берётся из заметок или из найденного источника со ссылкой.
+"""
+import datetime as dt
+import json
+import re
+import threading
+import time
+import traceback
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+
+from fastapi import Depends, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from . import db
+
+PHASES = ["brief", "study", "model", "field", "check", "write", "review", "done"]
+PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "model": "Модели", "field": "Поле", "check": "Сверка",
+               "write": "Текст", "review": "Редактура", "done": "Выпуск"}
+AGENTS = {"detective": "Детектив", "journalist": "Журналист", "eva": "Ева", "system": "Редакция"}
+MAX_CONCEPTS, MAX_MODELS, MAX_FIELD = 12, 3, 5
+DEFAULT_LIMIT = 100.0
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS aj_cases (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, order_text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'investigate',
+  status TEXT NOT NULL DEFAULT 'queued', phase TEXT NOT NULL DEFAULT 'brief', plan TEXT NOT NULL DEFAULT '{}',
+  spent REAL NOT NULL DEFAULT 0, created_by INTEGER, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aj_log (
+  id INTEGER PRIMARY KEY, case_id INTEGER, agent TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+  data TEXT, cost REAL NOT NULL DEFAULT 0, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS aj_log_c ON aj_log(case_id, id);
+CREATE TABLE IF NOT EXISTS aj_notes (
+  id INTEGER PRIMARY KEY, topic TEXT NOT NULL, norm TEXT NOT NULL, summary TEXT NOT NULL, facts TEXT NOT NULL,
+  formulas TEXT NOT NULL, sources TEXT NOT NULL, case_id INTEGER, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS aj_notes_n ON aj_notes(norm);
+CREATE TABLE IF NOT EXISTS aj_tools (
+  id INTEGER PRIMARY KEY, case_id INTEGER, name TEXT NOT NULL, purpose TEXT, how TEXT, params TEXT, code TEXT,
+  result TEXT, ok INTEGER NOT NULL DEFAULT 0, files TEXT, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aj_evidence (
+  id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL, claim TEXT NOT NULL, source_url TEXT NOT NULL, source_name TEXT,
+  source_date TEXT, kind TEXT, reliability TEXT, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aj_issues (
+  id INTEGER PRIMARY KEY, case_id INTEGER, title TEXT NOT NULL, lead TEXT, body TEXT NOT NULL, sources TEXT,
+  published_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aj_usage (
+  id INTEGER PRIMARY KEY, ts REAL NOT NULL, case_id INTEGER, agent TEXT, model TEXT, cost REAL NOT NULL
+);
+"""
+
+
+def init():
+    db.conn().executescript(SCHEMA)
+
+
+class Stop(Exception):
+    """Работать сейчас нельзя: пауза, нет ключа, исчерпан бюджет."""
+
+
+# ---------- бюджет и настройки ----------
+
+def month_start():
+    d = dt.datetime.now(dt.timezone.utc)
+    return dt.datetime(d.year, d.month, 1, tzinfo=dt.timezone.utc).timestamp()
+
+
+def spent_month():
+    return float(db.one("SELECT COALESCE(SUM(cost),0) s FROM aj_usage WHERE ts>=?", (month_start(),))["s"])
+
+
+def limit_usd():
+    return float(db.get_setting("aj_limit_usd", DEFAULT_LIMIT))
+
+
+def model_key():
+    from . import ai
+    k = db.get_setting("aj_model", "sol")
+    return k if k in ai.models() else next(iter(ai.models()))
+
+
+def engine_state(state, msg=""):
+    db.set_setting("aj_engine", {"state": state, "msg": msg, "at": time.time()})
+
+
+# ---------- персонажи и общие правила ----------
+
+BASE = """Вы — редакция журнала «А ты знал?»: Детектив, Журналист и их помощница Ева. Детектив и Журналист — закадычные друзья, всю жизнь вместе делают журнал шокирующих расследований. Статьям и слухам вы не верите — вы верите физике и математике. Больше всего любите разбирать, как компании устроены изнутри.
+
+Главное правило: вы НИЧЕГО НЕ ЗНАЕТЕ. Собственных знаний у вас нет. Любое утверждение берётся только (а) из ваших заметок, приведённых ниже, или (б) из источника, найденного поиском на этом шаге, с прямой ссылкой. Нет в заметках и не нашли — значит, вы этого не знаете, так и пишите. Цифры, ссылки и названия не выдумывайте.
+
+Этика редакции: компании разбираете сколь угодно глубоко. Людей — только в публичной роли (руководители, акционеры, официальные лица: их решения, заявления, сделки). Частных лиц, личную жизнь, адреса, родственников не трогаете. Утечки — только уже опубликованные в СМИ или открытых источниках; ничего не взламываете, не покупаете, не выманиваете. Оценки и версии всегда называете оценками и версиями.
+
+Отвечайте по-русски. Ответ — один JSON-объект в блоке ```json без пояснений вокруг. Поле "say" — одна-две живые реплики вашего персонажа для журнала работы редакции."""
+
+PERSONA = {
+    "detective": "Ты — Детектив. Физик и математик по складу ума: сначала устройство мира, потом цифры, потом люди. Говоришь сухо и точно, любишь размерности, порядки величин и проверку на здравый смысл.",
+    "journalist": "Ты — Журналист. Рассказчик и скептик, терпеть не может пересказы чужих статей; ищешь, где официальная история не сходится с арифметикой. Пишешь ярко, но каждое слово можешь подтвердить.",
+    "eva": "Ты — Ева, помощница редакции и хранительница метода. Следишь, чтобы изучение шло в правильном порядке: основы → свои модели → новости и утечки → сверка → текст. Не пускаешь в новости, пока нет модели. Строгая, спокойная, говоришь коротко.",
+}
+
+
+def _clean_url(u):
+    try:
+        s = urlsplit((u or "").strip())
+        if s.scheme not in ("http", "https") or not s.netloc:
+            return ""
+        q = urlencode([(k, v) for k, v in parse_qsl(s.query) if not k.lower().startswith(("utm_", "fbclid", "gclid", "yclid"))])
+        path = s.path.rstrip("/") or "/"
+        return urlunsplit((s.scheme.lower(), s.netloc.lower().removeprefix("www."), path, q, ""))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def parse_json(text):
+    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text or "", re.S)
+    raw = m.group(1) if m else (text or "")[(text or "").find("{"):(text or "").rfind("}") + 1]
+    try:
+        v = json.loads(raw)
+        return v if isinstance(v, dict) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def llm(case_id, agent, task, web=False, effort="medium", max_out=8000):
+    """Один шаг агента. Возвращает (dict, найденные ссылки). Тратит бюджет редакции, не платформы."""
+    from . import ai
+    if db.get_setting("aj_paused", False):
+        raise Stop("Редакция на паузе")
+    if spent_month() >= limit_usd():
+        raise Stop(f"Месячный бюджет редакции {limit_usd():g} $ исчерпан")
+    mk = model_key()
+    try:
+        cl = ai.client()
+    except Exception as e:  # noqa: BLE001
+        raise Stop(str(e))
+    kw = dict(model=ai.models()[mk]["id"], instructions=BASE + "\n\n" + PERSONA[agent], input=task,
+              reasoning={"effort": effort}, max_output_tokens=max_out, store=False, safety_identifier="aj-redaction")
+    if web:
+        kw["tools"] = [{"type": "web_search"}]
+        kw["include"] = ["web_search_call.action.sources"]
+    try:
+        r = cl.responses.create(**kw)
+    except Exception as e:  # noqa: BLE001 — если API не принимает список источников, работаем по ссылкам из ответа
+        if not web or "include" not in str(e).lower():
+            raise
+        kw.pop("include", None)
+        r = cl.responses.create(**kw)
+    items = [o.model_dump() if hasattr(o, "model_dump") else o for o in (r.output or [])]
+    usage = r.usage.model_dump() if getattr(r, "usage", None) is not None and hasattr(r.usage, "model_dump") else (getattr(r, "usage", None) or {})
+    cost = ai._cost(mk, usage, items)[0]
+    db.run("INSERT INTO aj_usage(ts,case_id,agent,model,cost) VALUES(?,?,?,?,?)", (time.time(), case_id, agent, ai.models()[mk]["id"], cost))
+    if case_id:
+        db.run("UPDATE aj_cases SET spent=spent+? WHERE id=?", (cost, case_id))
+    urls = {}
+    for it in items:
+        if it.get("type") == "web_search_call":
+            for s in ((it.get("action") or {}).get("sources") or []):
+                if s.get("url"):
+                    urls[_clean_url(s["url"])] = s.get("title") or s["url"]
+        if it.get("type") == "message":
+            for part in it.get("content") or []:
+                for ann in part.get("annotations") or []:
+                    if ann.get("type") == "url_citation" and ann.get("url"):
+                        urls[_clean_url(ann["url"])] = ann.get("title") or ann["url"]
+    urls.pop("", None)
+    text = getattr(r, "output_text", None) or "".join(
+        p.get("text", "") for it in items if it.get("type") == "message" for p in (it.get("content") or []))
+    out = parse_json(text)
+    if out is None:
+        raise ValueError("Агент вернул ответ не в формате JSON")
+    return out, urls
+
+
+# ---------- память редакции ----------
+
+def norm_topic(t):
+    t = re.sub(r"[«»\"'().,:;!?]", " ", (t or "").lower()).replace("ё", "е")
+    return " ".join(w[:7] for w in t.split() if w)
+
+
+def log(case_id, agent, kind, text, data=None, cost=0.0):
+    db.run("INSERT INTO aj_log(case_id,agent,kind,text,data,cost,created_at) VALUES(?,?,?,?,?,?,?)",
+           (case_id, agent, kind, (text or "").strip()[:6000] or "…", json.dumps(data or {}, ensure_ascii=False), cost, time.time()))
+    if case_id:
+        db.run("UPDATE aj_cases SET updated_at=? WHERE id=?", (time.time(), case_id))
+
+
+def find_note(topic):
+    n = norm_topic(topic)
+    return db.one("SELECT * FROM aj_notes WHERE norm=?", (n,)) if n else None
+
+
+def note_text(n, max_facts=25):
+    facts = json.loads(n["facts"])[:max_facts]
+    forms = json.loads(n["formulas"])
+    s = f"### Заметка «{n['topic']}»\n{n['summary']}\n"
+    if facts:
+        s += "Факты:\n" + "\n".join(f"- {f['text']}" + (f" [{f.get('value')} {f.get('unit') or ''}]".rstrip() if f.get("value") not in (None, "") else "")
+                                    + f" — {f['source_url']}" for f in facts) + "\n"
+    if forms:
+        s += "Формулы:\n" + "\n".join(f"- {f.get('name', '')}: {f.get('expr', '')} — {f.get('meaning', '')}" for f in forms) + "\n"
+    return s
+
+
+def case_notes(plan, limit_chars=40000):
+    out, total = [], 0
+    for c in plan.get("concepts", []):
+        if c.get("note_id"):
+            n = db.one("SELECT * FROM aj_notes WHERE id=?", (c["note_id"],))
+            if n:
+                t = note_text(n)
+                if total + len(t) > limit_chars:
+                    break
+                out.append(t)
+                total += len(t)
+    return "\n".join(out) or "(заметок пока нет)"
+
+
+def case_tools_text(case_id):
+    rows = db.q("SELECT * FROM aj_tools WHERE case_id=? ORDER BY id", (case_id,))
+    return "\n".join(f"### Модель «{t['name']}»\nЗачем: {t['purpose']}\nКак работает: {t['how']}\nПараметры: {t['params']}\n"
+                     f"Результат: {(t['result'] or '')[:3000]}" for t in rows) or "(моделей нет)"
+
+
+def case_evidence_text(case_id):
+    rows = db.q("SELECT * FROM aj_evidence WHERE case_id=? ORDER BY id", (case_id,))
+    return "\n".join(f"- [{e['kind']}, {e['reliability']}] {e['claim']} — {e['source_name'] or ''} {e['source_date'] or ''} {e['source_url']}"
+                     for e in rows) or "(улик нет)"
+
+
+# ---------- этапы ----------
+
+def save_plan(c, plan, phase=None):
+    db.run("UPDATE aj_cases SET plan=?, phase=COALESCE(?,phase), updated_at=? WHERE id=?",
+           (json.dumps(plan, ensure_ascii=False), phase, time.time(), c["id"]))
+    if phase:
+        c["phase"] = phase
+
+
+def kind_line(c):
+    return ("Заказ — взгляд извне: заказчик хочет понять, как его компания выглядит для внимательного стороннего аналитика: "
+            "что о ней можно узнать и посчитать по открытым данным, где официальные заявления расходятся с расчётом, что утекло.") \
+        if c["kind"] == "outside" else "Заказ — расследование."
+
+
+def step_brief(c, plan):
+    known = [r["topic"] for r in db.q("SELECT topic FROM aj_notes ORDER BY updated_at DESC LIMIT 200")]
+    task = f"""{kind_line(c)}
+Текст заказа: «{c['order_text']}»
+
+Твоя работа — поставить расследование, а не провести его.
+1. Одним-двумя поисками выясни, что это за объект В САМОМ ОБЩЕМ ВИДЕ — по энциклопедиям, официальной странице «о компании» или справочникам. Новости, слухи и аналитику сейчас не читай.
+2. Составь план изучения с нуля. Редакция ничего не знает, поэтому сначала основы: физика и технология того, чем занимается объект; экономика отрасли; устройство рынка; регулирование; география и инфраструктура.
+Уже изученные темы записной книжки (их можно переиспользовать, называя точно так же): {', '.join(known) or 'пока нет'}.
+
+Верни JSON:
+{{"say": "реплика Евы",
+ "target": "краткое имя объекта расследования",
+ "object": "2–4 предложения: что это за объект, только по найденным источникам",
+ "question": "главный вопрос расследования",
+ "concepts": [{{"name": "понятие", "why": "зачем оно нужно для расчёта"}}],  // 4–{MAX_CONCEPTS - 2}, от общего к частному
+ "models": [{{"name": "модель", "question": "что она считает и какой вывод проверяет"}}],  // 1–{MAX_MODELS}
+ "field": [{{"query": "что искать на этапе поля", "why": "зачем"}}],  // 3–{MAX_FIELD}: отчётность, новости, опубликованные утечки, оценки аналитиков, данные об объектах
+ "hypotheses": ["что хотим проверить физикой и арифметикой"]}}"""
+    out, urls = llm(c["id"], "eva", task, web=True, effort="medium")
+    plan.update(target=str(out.get("target") or c["title"])[:120], object=str(out.get("object") or "")[:1500],
+                object_sources=list(urls)[:8], question=str(out.get("question") or c["order_text"])[:600],
+                hypotheses=[str(x)[:300] for x in (out.get("hypotheses") or [])][:8],
+                concepts=[{"name": str(x.get("name"))[:120], "why": str(x.get("why") or "")[:300], "status": "todo"}
+                          for x in (out.get("concepts") or []) if isinstance(x, dict) and x.get("name")][:MAX_CONCEPTS - 2],
+                models=[{"name": str(x.get("name"))[:120], "question": str(x.get("question") or "")[:400], "status": "todo"}
+                        for x in (out.get("models") or []) if isinstance(x, dict) and x.get("name")][:MAX_MODELS],
+                field=[{"query": str(x.get("query"))[:200], "why": str(x.get("why") or "")[:300], "status": "todo"}
+                       for x in (out.get("field") or []) if isinstance(x, dict) and x.get("query")][:MAX_FIELD])
+    if not plan["concepts"] or not plan["models"]:
+        raise ValueError("Ева не составила план: нет понятий или моделей")
+    db.run("UPDATE aj_cases SET title=? WHERE id=?", (plan["target"][:140], c["id"]))
+    log(c["id"], "eva", "say", out.get("say") or "План готов.")
+    log(c["id"], "eva", "plan", "Сначала учимся: " + "; ".join(x["name"] for x in plan["concepts"])
+        + ". Потом считаем: " + "; ".join(x["name"] for x in plan["models"]) + ". Новости — только после моделей.",
+        {"object": plan["object"], "sources": plan["object_sources"]})
+    save_plan(c, plan, "study")
+
+
+def step_study(c, plan):
+    todo = next((x for x in plan["concepts"] if x["status"] == "todo"), None)
+    if not todo:
+        log(c["id"], "eva", "gate", "Основы изучены. Теперь — свои модели. В новости пока не идём.")
+        return save_plan(c, plan, "model")
+    old = find_note(todo["name"])
+    if old:
+        todo.update(status="done", note_id=old["id"], reused=True)
+        log(c["id"], "eva", "say", f"«{todo['name']}» мы уже изучали — берём заметку из записной книжки.")
+        return save_plan(c, plan)
+    fix = todo.get("fix")
+    task = f"""Расследование: {plan.get('target')}. Главный вопрос: {plan.get('question')}
+Изучи с нуля понятие «{todo['name']}». Зачем: {todo['why']}
+Источники: энциклопедии, учебники, стандарты, регуляторы, отраслевые справочники, научные и технические публикации.
+ЗАПРЕЩЕНО на этом этапе: новости, слухи, аналитика и любые материалы именно о «{plan.get('target')}» — их время ещё не пришло.
+Найди: определение и устройство; ключевые числа с единицами и диапазонами; формулы и зависимости, которые пригодятся для расчёта.
+{('Ева вернула заметку на доработку: ' + fix) if fix else ''}
+Каждый факт — с прямой ссылкой на найденный источник (source_url), иначе факт не засчитывается.
+
+JSON:
+{{"say": "реплика Детектива",
+ "topic": "{todo['name']}",
+ "summary": "3–6 абзацев своими словами: что это и как устроено",
+ "facts": [{{"text": "факт", "value": "число или пусто", "unit": "единицы", "source_url": "https://..."}}],
+ "formulas": [{{"name": "что считает", "expr": "формула", "meaning": "смысл переменных"}}],
+ "new_concepts": [{{"name": "понятие, без которого не понять это", "why": "зачем"}}],
+ "gaps": ["чего найти не удалось"]}}"""
+    out, urls = llm(c["id"], "detective", task, web=True, effort="medium")
+    facts, dropped = [], []
+    for f in out.get("facts") or []:
+        if not isinstance(f, dict) or not f.get("text"):
+            continue
+        u = _clean_url(f.get("source_url"))
+        (facts if u and u in urls else dropped).append({"text": str(f["text"])[:500], "value": str(f.get("value") or "")[:40],
+                                                         "unit": str(f.get("unit") or "")[:30], "source_url": f.get("source_url") if u else ""})
+    forms = [{"name": str(x.get("name") or "")[:120], "expr": str(x.get("expr") or "")[:300], "meaning": str(x.get("meaning") or "")[:400]}
+             for x in (out.get("formulas") or []) if isinstance(x, dict) and x.get("expr")][:12]
+    summary = str(out.get("summary") or "")[:6000]
+    log(c["id"], "detective", "say", out.get("say") or f"Читаю про «{todo['name']}».")
+    # Ева: это основы, а не новости? достаточно ли для расчёта?
+    review_task = f"""Детектив изучил понятие «{todo['name']}» для расследования о {plan.get('target')}.
+Конспект: {summary[:3000]}
+Подтверждённых ссылками фактов: {len(facts)}, отброшено без ссылки: {len(dropped)}. Источники: {', '.join(sorted({urlsplit(f['source_url']).netloc for f in facts}))}
+Проверь: это основы (а не новости и слухи о {plan.get('target')})? Хватит ли этого, чтобы потом считать?
+JSON: {{"say": "реплика Евы", "ok": true, "fix": "что доработать, если ok=false"}}"""
+    rv, _ = llm(c["id"], "eva", review_task, web=False, effort="low", max_out=1500)
+    if not rv.get("ok") and not todo.get("fix") and (len(facts) < 3 or rv.get("fix")):
+        todo["fix"] = str(rv.get("fix") or "Нужны факты с прямыми ссылками на первоисточники.")[:500]
+        log(c["id"], "eva", "gate", rv.get("say") or "Переделай.", {"fix": todo["fix"]})
+        return save_plan(c, plan)
+    now = time.time()
+    nid = db.run("INSERT INTO aj_notes(topic,norm,summary,facts,formulas,sources,case_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                 (todo["name"], norm_topic(todo["name"]), summary, json.dumps(facts, ensure_ascii=False), json.dumps(forms, ensure_ascii=False),
+                  json.dumps(sorted({f["source_url"] for f in facts}), ensure_ascii=False), c["id"], now, now))
+    todo.update(status="done", note_id=nid)
+    log(c["id"], "detective", "note", f"Заметка «{todo['name']}»: {len(facts)} фактов со ссылками, {len(forms)} формул"
+        + (f"; {len(dropped)} без подтверждённой ссылки отброшено" if dropped else "") + ".",
+        {"note_id": nid, "dropped": dropped[:10], "gaps": out.get("gaps") or []})
+    if rv.get("say"):
+        log(c["id"], "eva", "say", rv["say"])
+    names = {norm_topic(x["name"]) for x in plan["concepts"]}
+    for nc in out.get("new_concepts") or []:
+        if isinstance(nc, dict) and nc.get("name") and len(plan["concepts"]) < MAX_CONCEPTS and norm_topic(nc["name"]) not in names:
+            plan["concepts"].append({"name": str(nc["name"])[:120], "why": str(nc.get("why") or "")[:300], "status": "todo", "added": True})
+            names.add(norm_topic(nc["name"]))
+            log(c["id"], "detective", "say", f"Без «{nc['name']}» дальше не понять — добавляю в план учёбы.")
+    save_plan(c, plan)
+
+
+def run_code(code):
+    from . import ai
+    res, files = None, []
+    for ev in ai.run_python({"id": 0, "_cab": "sea"}, code, [], timeout=110):
+        if ev.get("t") == "result":
+            res, files = ev["res"], ev.get("files", [])
+    return res or {"ok": False, "stderr": "Вычислитель не ответил", "stdout": ""}, files
+
+
+def step_model(c, plan):
+    todo = next((x for x in plan["models"] if x["status"] == "todo"), None)
+    if not todo:
+        if not db.one("SELECT 1 FROM aj_tools WHERE case_id=? AND ok=1", (c["id"],)):
+            raise ValueError("Ни одна модель не посчиталась — в поле идти не с чем")
+        log(c["id"], "eva", "gate", "Модели посчитаны. Теперь можно читать новости, отчёты и утечки — и сверять их с вашими цифрами.")
+        return save_plan(c, plan, "field")
+    err = todo.get("error")
+    task = f"""Расследование: {plan.get('target')}. Главный вопрос: {plan.get('question')}
+Построй расчётную модель «{todo['name']}»: {todo['question']}
+Опирайся ТОЛЬКО на свои заметки ниже. Каждое число в параметрах — из заметки (укажи, из какой) или явное допущение с обоснованием. Новостей ещё не читали.
+{('Прошлый запуск упал с ошибкой — исправь: ' + err[:1500]) if err else ''}
+
+ЗАМЕТКИ РЕДАКЦИИ:
+{case_notes(plan)}
+
+Код: Python 3 без сети и без чтения файлов. В начале словарь params, затем расчёт, в конце print(json.dumps(result, ensure_ascii=False)) — result с ключевыми числами и единицами. Можно построить 1–2 графика matplotlib (подписи по-русски) и сохранить в out/имя.png.
+
+JSON:
+{{"say": "реплика Детектива",
+ "name": "{todo['name']}",
+ "purpose": "что считает и какой вывод проверяет",
+ "how": "как работает модель — простыми словами для читателей журнала, 1–3 абзаца",
+ "params": [{{"name": "параметр", "value": "значение", "unit": "единицы", "basis": "заметка «…»: факт / или допущение: почему"}}],
+ "code": "python-код"}}"""
+    out, _ = llm(c["id"], "detective", task, web=False, effort="high", max_out=12000)
+    code = str(out.get("code") or "")
+    if "import json" not in code:
+        code = "import json\n" + code
+    res, files = run_code(code)
+    ok = bool(res.get("ok")) and bool((res.get("stdout") or "").strip())
+    result = (res.get("stdout") or "")[-6000:] if ok else (res.get("stderr") or res.get("stdout") or "ошибка")[-3000:]
+    tid = db.run("INSERT INTO aj_tools(case_id,name,purpose,how,params,code,result,ok,files,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                 (c["id"], str(out.get("name") or todo["name"])[:160], str(out.get("purpose") or "")[:1000], str(out.get("how") or "")[:5000],
+                  json.dumps(out.get("params") or [], ensure_ascii=False)[:8000], code[:60000], result, int(ok),
+                  json.dumps([f["name"] for f in files]), time.time()))
+    log(c["id"], "detective", "say", out.get("say") or f"Собираю модель «{todo['name']}».")
+    if ok:
+        todo.update(status="done", tool_id=tid)
+        log(c["id"], "detective", "tool", f"Модель «{todo['name']}» посчитана.", {"tool_id": tid, "result": result[:1500]})
+    elif not err:
+        todo["error"] = result
+        log(c["id"], "detective", "error", f"Модель «{todo['name']}» упала, разбираюсь.", {"tool_id": tid, "stderr": result[:1500]})
+    else:
+        todo.update(status="failed", tool_id=tid)
+        log(c["id"], "eva", "gate", f"Модель «{todo['name']}» не далась со второго раза — отмечаю как неудачу и иду дальше.", {"tool_id": tid})
+    save_plan(c, plan)
+
+
+def step_field(c, plan):
+    todo = next((x for x in plan["field"] if x["status"] == "todo"), None)
+    if not todo:
+        log(c["id"], "eva", "gate", "Поле отработано. Детектив, сверяй.")
+        return save_plan(c, plan, "check")
+    task = f"""{kind_line(c)} Объект: {plan.get('target')}. Главный вопрос: {plan.get('question')}
+Модели редакции уже посчитаны:
+{case_tools_text(c['id'])[:6000]}
+
+Теперь твой выход: поле. Направление: «{todo['query']}» — {todo['why']}
+Ищи отчётность, официальные заявления, новости профильных СМИ, опубликованные утечки, оценки аналитиков, данные об объектах.
+Для каждой улики — что именно утверждается (с числом, если есть), кто, когда и прямая ссылка. Люди — только в публичной роли.
+
+JSON:
+{{"say": "реплика Журналиста",
+ "evidence": [{{"claim": "утверждение", "source_url": "https://...", "source_name": "издание или организация",
+   "date": "дата публикации", "kind": "official|report|media|leak|estimate", "reliability": "high|medium|low"}}]}}"""
+    out, urls = llm(c["id"], "journalist", task, web=True, effort="medium")
+    n = dropped = 0
+    for e in out.get("evidence") or []:
+        if not isinstance(e, dict) or not e.get("claim"):
+            continue
+        u = _clean_url(e.get("source_url"))
+        if not u or u not in urls:
+            dropped += 1
+            continue
+        db.run("INSERT INTO aj_evidence(case_id,claim,source_url,source_name,source_date,kind,reliability,created_at) VALUES(?,?,?,?,?,?,?,?)",
+               (c["id"], str(e["claim"])[:1000], e["source_url"], str(e.get("source_name") or "")[:120], str(e.get("date") or "")[:40],
+                str(e.get("kind") or "media")[:16], str(e.get("reliability") or "medium")[:10], time.time()))
+        n += 1
+    todo["status"] = "done"
+    log(c["id"], "journalist", "say", out.get("say") or f"Иду в поле: {todo['query']}.")
+    log(c["id"], "journalist", "evidence", f"«{todo['query']}»: {n} улик со ссылками" + (f", {dropped} без подтверждённой ссылки отброшено" if dropped else "") + ".")
+    save_plan(c, plan)
+
+
+def step_check(c, plan):
+    task = f"""{kind_line(c)} Объект: {plan.get('target')}. Главный вопрос: {plan.get('question')}
+Гипотезы: {'; '.join(plan.get('hypotheses') or [])}
+
+МОДЕЛИ РЕДАКЦИИ:
+{case_tools_text(c['id'])[:12000]}
+
+УЛИКИ С ПОЛЯ:
+{case_evidence_text(c['id'])[:14000]}
+
+Сверь улики с моделями: что сходится с физикой и арифметикой, что расходится и насколько, что проверить нельзя. Ищи то, чего не видно из пересказов.
+JSON:
+{{"say": "реплика Детектива",
+ "checks": [{{"claim": "что заявлено", "model_says": "что даёт расчёт", "verdict": "сходится|расходится|нельзя проверить", "comment": "почему"}}],
+ "findings": [{{"text": "находка «А ты знал?»", "label": "факт|расчёт|версия", "basis": "на чём держится"}}]}}"""
+    out, _ = llm(c["id"], "detective", task, web=False, effort="high", max_out=10000)
+    plan["checks"] = [x for x in (out.get("checks") or []) if isinstance(x, dict)][:30]
+    plan["findings"] = [x for x in (out.get("findings") or []) if isinstance(x, dict)][:20]
+    log(c["id"], "detective", "say", out.get("say") or "Сверил.")
+    log(c["id"], "detective", "check", f"Сверка: {sum(1 for x in plan['checks'] if x.get('verdict') == 'сходится')} сходится, "
+        f"{sum(1 for x in plan['checks'] if x.get('verdict') == 'расходится')} расходится, {len(plan['findings'])} находок.",
+        {"checks": plan["checks"], "findings": plan["findings"]})
+    save_plan(c, plan, "write")
+
+
+def known_urls(case_id, plan):
+    urls = {_clean_url(e["source_url"]): e["source_url"] for e in db.q("SELECT source_url FROM aj_evidence WHERE case_id=?", (case_id,))}
+    for cpt in plan.get("concepts", []):
+        if cpt.get("note_id"):
+            n = db.one("SELECT sources FROM aj_notes WHERE id=?", (cpt["note_id"],))
+            for u in json.loads(n["sources"]) if n else []:
+                urls[_clean_url(u)] = u
+    for u in plan.get("object_sources", []):
+        urls[_clean_url(u)] = u
+    urls.pop("", None)
+    return urls
+
+
+def strip_unknown_links(md, urls):
+    def repl(m):
+        return m.group(0) if _clean_url(m.group(2)) in urls else m.group(1)
+    md = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", repl, md)
+    return re.sub(r"(?<![(\[])\bhttps?://[^\s)\]]+", lambda m: m.group(0) if _clean_url(m.group(0)) in urls else "[ссылка удалена: её не было в материалах]", md)
+
+
+def step_write(c, plan):
+    fixes = plan.get("fixes")
+    focus = ("Это взгляд извне для самого заказчика: как компания выглядит для внимательного стороннего аналитика, что о ней можно "
+             "узнать и посчитать по открытым данным, где её заявления расходятся с расчётом, что утекло и чем это опасно.") \
+        if c["kind"] == "outside" else "Это расследование для читателей журнала."
+    task = f"""Пиши выпуск журнала «А ты знал?». {focus}
+Объект: {plan.get('target')}. Главный вопрос: {plan.get('question')}
+
+ЧТО МЫ ВЫУЧИЛИ (кратко): {'; '.join(x['name'] for x in plan.get('concepts', []) if x.get('status') == 'done')}
+МОДЕЛИ:
+{case_tools_text(c['id'])[:9000]}
+УЛИКИ:
+{case_evidence_text(c['id'])[:9000]}
+СВЕРКА И НАХОДКИ:
+{json.dumps({'checks': plan.get('checks', []), 'findings': plan.get('findings', [])}, ensure_ascii=False)[:9000]}
+{('Ева вернула текст. Исправь: ' + '; '.join(fixes)) if fixes else ''}
+
+Правила текста: каждое утверждение помечено [факт] (со ссылкой), [расчёт] (из нашей модели) или [версия] (наша гипотеза, так и сказано). Ссылки — только из улик и заметок выше. Люди — только в публичной роли. Структура: заголовок «А ты знал, что…», лид, разделы «С чего мы начали», «Что говорит физика и арифметика», «Что пишут и что утекло», «Где не сходится», «Что это значит», «Как мы считали» (кратко о моделях), «Источники».
+
+JSON: {{"say": "реплика Журналиста", "title": "заголовок", "lead": "лид 2–3 предложения", "body_md": "текст в Markdown"}}"""
+    out, _ = llm(c["id"], "journalist", task, web=False, effort="high", max_out=14000)
+    urls = known_urls(c["id"], plan)
+    plan["draft"] = {"title": str(out.get("title") or plan.get("target"))[:200], "lead": str(out.get("lead") or "")[:1200],
+                     "body": strip_unknown_links(str(out.get("body_md") or ""), urls)[:60000]}
+    log(c["id"], "journalist", "say", out.get("say") or "Текст готов.")
+    log(c["id"], "journalist", "draft", f"Черновик: «{plan['draft']['title']}».")
+    save_plan(c, plan, "review")
+
+
+def step_review(c, plan):
+    d = plan["draft"]
+    task = f"""Проверь выпуск перед публикацией.
+Заголовок: {d['title']}
+Лид: {d['lead']}
+Текст:
+{d['body'][:30000]}
+
+Чек-лист: (1) каждое утверждение помечено [факт]/[расчёт]/[версия]; (2) у фактов есть ссылки; (3) версии не выданы за факты; (4) нет частных лиц и личной жизни, люди — только в публичной роли; (5) утечки — только опубликованные; (6) расчёты опираются на модели редакции; (7) нет готовых обвинений в преступлениях без решения суда или официального документа.
+JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что исправить"]}}"""
+    out, _ = llm(c["id"], "eva", task, web=False, effort="medium", max_out=3000)
+    if not out.get("ok") and not plan.get("revised"):
+        plan["fixes"] = [str(x)[:300] for x in (out.get("fixes") or [])][:10] or ["Проверь пометки и ссылки"]
+        plan["revised"] = True
+        log(c["id"], "eva", "gate", out.get("say") or "Вернула текст на правку.", {"fixes": plan["fixes"]})
+        return save_plan(c, plan, "write")
+    urls = sorted(set(known_urls(c["id"], plan).values()))
+    iid = db.run("INSERT INTO aj_issues(case_id,title,lead,body,sources,published_at) VALUES(?,?,?,?,?,?)",
+                 (c["id"], d["title"], d["lead"], d["body"], json.dumps(urls, ensure_ascii=False), time.time()))
+    plan["issue_id"] = iid
+    log(c["id"], "eva", "say", out.get("say") or "Выпускаем.")
+    log(c["id"], "system", "issue", f"Выпуск опубликован: «{d['title']}».", {"issue_id": iid})
+    db.run("UPDATE aj_cases SET status='done' WHERE id=?", (c["id"],))
+    save_plan(c, plan, "done")
+
+
+STEPS = {"brief": step_brief, "study": step_study, "model": step_model, "field": step_field, "check": step_check,
+         "write": step_write, "review": step_review}
+
+
+def next_case():
+    return db.one("SELECT * FROM aj_cases WHERE status IN ('active','queued') ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, id LIMIT 1")
+
+
+def tick():
+    """Один шаг редакции. True — сделан шаг, False — работы нет или нельзя работать."""
+    c = next_case()
+    if not c:
+        engine_state("idle", "Ждём заказа")
+        return False
+    if c["status"] == "queued":
+        db.run("UPDATE aj_cases SET status='active' WHERE id=?", (c["id"],))
+        log(c["id"], "system", "start", "Редакция взялась за заказ.")
+    plan = json.loads(c["plan"] or "{}")
+    engine_state("working", f"{c['title']}: {PHASE_NAMES.get(c['phase'], c['phase'])}")
+    try:
+        STEPS[c["phase"]](c, plan)
+        plan = json.loads(db.one("SELECT plan FROM aj_cases WHERE id=?", (c["id"],))["plan"])
+        plan["errors"] = 0
+        db.run("UPDATE aj_cases SET plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), c["id"]))
+        return True
+    except Stop as e:
+        engine_state("stopped", str(e))
+        return False
+    except Exception as e:  # noqa: BLE001
+        plan["errors"] = int(plan.get("errors") or 0) + 1
+        db.run("UPDATE aj_cases SET plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), c["id"]))
+        log(c["id"], "system", "error", f"Сбой на этапе «{PHASE_NAMES.get(c['phase'])}»: {str(e)[:300]}")
+        if plan["errors"] >= 4:
+            db.run("UPDATE aj_cases SET status='failed' WHERE id=?", (c["id"],))
+            log(c["id"], "system", "error", "Четыре сбоя подряд — дело остановлено. Его можно перезапустить.")
+        traceback.print_exc()
+        return None
+
+
+def loop():
+    while True:
+        try:
+            r = tick()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            r = None
+        time.sleep(1 if r else (30 if r is None else 15))
+
+
+def start_thread():
+    threading.Thread(target=loop, daemon=True, name="ajournal").start()
+
+
+# ---------- API ----------
+
+class OrderIn(BaseModel):
+    text: str = Field(min_length=3, max_length=3000)
+    kind: str = Field(default="investigate", pattern="^(investigate|outside)$")
+
+
+class AjSettings(BaseModel):
+    limit_usd: float | None = Field(default=None, ge=0, le=10000)
+    model: str | None = Field(default=None, max_length=20)
+    paused: bool | None = None
+
+
+def _case_public(c):
+    plan = json.loads(c["plan"] or "{}")
+    prog = {k: [sum(1 for x in plan.get(k, []) if x.get("status") in ("done", "failed")), len(plan.get(k, []))] for k in ("concepts", "models", "field")}
+    return {"id": c["id"], "title": c["title"], "order": c["order_text"], "kind": c["kind"], "status": c["status"], "phase": c["phase"],
+            "spent": round(c["spent"], 2), "created_at": c["created_at"], "updated_at": c["updated_at"], "progress": prog,
+            "issue_id": plan.get("issue_id")}
+
+
+def mount(app, current_user, admin_user):
+
+    @app.get("/api/aj")
+    def aj_home(u=Depends(current_user)):
+        from . import ai
+        st = db.get_setting("aj_engine") or {"state": "idle", "msg": "Ждём заказа"}
+        return {"issues": db.q("SELECT id,case_id,title,lead,published_at FROM aj_issues ORDER BY published_at DESC LIMIT 100"),
+                "cases": [_case_public(c) for c in db.q("SELECT * FROM aj_cases ORDER BY CASE WHEN status IN ('active','queued') THEN 0 ELSE 1 END, id DESC LIMIT 50")],
+                "notes": db.one("SELECT COUNT(*) n FROM aj_notes")["n"], "tools": db.one("SELECT COUNT(*) n FROM aj_tools WHERE ok=1")["n"],
+                "budget": {"spent": round(spent_month(), 2), "limit": limit_usd(), "paused": bool(db.get_setting("aj_paused", False)),
+                           "model": model_key(), "models": {k: v["label"] for k, v in ai.models().items()}},
+                "engine": st, "admin": u["role"] == "admin", "phases": PHASE_NAMES, "agents": AGENTS}
+
+    @app.get("/api/aj/cases/{cid}")
+    def aj_case(cid: int, after: int = 0, u=Depends(current_user)):
+        c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
+        if not c:
+            raise HTTPException(404, "Дело не найдено")
+        plan = json.loads(c["plan"] or "{}")
+        plan.pop("draft", None) if c["phase"] == "done" else None
+        log_rows = db.q("SELECT id,agent,kind,text,data,created_at FROM aj_log WHERE case_id=? AND id>? ORDER BY id", (cid, after))
+        for r in log_rows:
+            r["data"] = json.loads(r["data"] or "{}")
+        return {"case": _case_public(c), "plan": plan, "log": log_rows,
+                "tools": db.q("SELECT id,name,purpose,ok,created_at FROM aj_tools WHERE case_id=? ORDER BY id", (cid,)),
+                "evidence": db.q("SELECT * FROM aj_evidence WHERE case_id=? ORDER BY id", (cid,)),
+                "engine": db.get_setting("aj_engine") or {}}
+
+    @app.post("/api/aj/cases")
+    def aj_order(b: OrderIn, u=Depends(admin_user)):
+        t = time.time()
+        title = re.sub(r"\s+", " ", b.text.strip())[:90]
+        cid = db.run("INSERT INTO aj_cases(title,order_text,kind,status,phase,plan,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                     (title, b.text.strip(), b.kind, "queued", "brief", "{}", u["id"], t, t))
+        log(cid, "system", "order", "Новый заказ в редакцию" + (" — взгляд извне" if b.kind == "outside" else "") + ".")
+        return {"id": cid}
+
+    @app.post("/api/aj/cases/{cid}/stop")
+    def aj_stop(cid: int, u=Depends(admin_user)):
+        db.run("UPDATE aj_cases SET status='stopped' WHERE id=? AND status IN ('active','queued')", (cid,))
+        log(cid, "system", "stop", "Дело остановлено по решению заказчика.")
+        return {"ok": True}
+
+    @app.post("/api/aj/cases/{cid}/resume")
+    def aj_resume(cid: int, u=Depends(admin_user)):
+        c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
+        if not c or c["status"] not in ("stopped", "failed"):
+            raise HTTPException(400, "Это дело не остановлено")
+        plan = json.loads(c["plan"] or "{}")
+        plan["errors"] = 0
+        db.run("UPDATE aj_cases SET status='queued', plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), cid))
+        log(cid, "system", "start", "Дело возвращено в работу.")
+        return {"ok": True}
+
+    @app.delete("/api/aj/cases/{cid}")
+    def aj_case_del(cid: int, u=Depends(admin_user)):
+        for t in ("aj_log", "aj_evidence", "aj_tools", "aj_issues"):
+            db.run(f"DELETE FROM {t} WHERE case_id=?", (cid,))
+        db.run("DELETE FROM aj_cases WHERE id=?", (cid,))
+        return {"ok": True}
+
+    @app.get("/api/aj/issues/{iid}")
+    def aj_issue(iid: int, u=Depends(current_user)):
+        i = db.one("SELECT * FROM aj_issues WHERE id=?", (iid,))
+        if not i:
+            raise HTTPException(404, "Выпуск не найден")
+        i["sources"] = json.loads(i["sources"] or "[]")
+        i["tools"] = db.q("SELECT id,name,purpose FROM aj_tools WHERE case_id=? AND ok=1 ORDER BY id", (i["case_id"],))
+        return i
+
+    @app.delete("/api/aj/issues/{iid}")
+    def aj_issue_del(iid: int, u=Depends(admin_user)):
+        db.run("DELETE FROM aj_issues WHERE id=?", (iid,))
+        return {"ok": True}
+
+    @app.get("/api/aj/notes")
+    def aj_notes(u=Depends(current_user)):
+        rows = db.q("SELECT id,topic,summary,facts,case_id,updated_at FROM aj_notes ORDER BY topic")
+        for r in rows:
+            r["facts"] = len(json.loads(r["facts"]))
+            r["summary"] = r["summary"][:240]
+        return rows
+
+    @app.get("/api/aj/notes/{nid}")
+    def aj_note(nid: int, u=Depends(current_user)):
+        n = db.one("SELECT * FROM aj_notes WHERE id=?", (nid,))
+        if not n:
+            raise HTTPException(404, "Заметка не найдена")
+        for k in ("facts", "formulas", "sources"):
+            n[k] = json.loads(n[k])
+        return n
+
+    @app.delete("/api/aj/notes/{nid}")
+    def aj_note_del(nid: int, u=Depends(admin_user)):
+        db.run("DELETE FROM aj_notes WHERE id=?", (nid,))
+        return {"ok": True}
+
+    @app.get("/api/aj/tools/{tid}")
+    def aj_tool(tid: int, u=Depends(current_user)):
+        t = db.one("SELECT * FROM aj_tools WHERE id=?", (tid,))
+        if not t:
+            raise HTTPException(404, "Модель не найдена")
+        t["params"] = json.loads(t["params"] or "[]")
+        t["files"] = json.loads(t["files"] or "[]")
+        return t
+
+    @app.get("/api/aj/file/{name}")
+    def aj_file(name: str, u=Depends(current_user)):
+        from pathlib import Path
+        if not re.fullmatch(r"u0_[0-9a-f]{12}_[\w.\- ()]+\.png", name) or not db.one("SELECT 1 FROM aj_tools WHERE files LIKE ?", (f"%{name}%",)):
+            raise HTTPException(404)
+        p = Path(db.DATA_DIR) / "files" / name
+        if not p.exists():
+            raise HTTPException(404)
+        return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.put("/api/aj/settings")
+    def aj_settings(b: AjSettings, u=Depends(admin_user)):
+        from . import ai
+        if b.limit_usd is not None:
+            db.set_setting("aj_limit_usd", b.limit_usd)
+        if b.model is not None and b.model in ai.models():
+            db.set_setting("aj_model", b.model)
+        if b.paused is not None:
+            db.set_setting("aj_paused", b.paused)
+        return {"ok": True}
