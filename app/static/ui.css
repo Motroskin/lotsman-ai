@@ -870,3 +870,31 @@ a.aj-pi:hover span{text-decoration:underline}
 .aj-msg.flash .aj-bubble{outline:2px solid var(--amber);outline-offset:2px}
 @media (max-width:900px){.aj-team{grid-template-columns:1fr}.aj-msg,.aj-msg.a-eva{max-width:100%}}
 @media (max-width:600px){.aj-agent-top small,.aj-agent-stats{display:none}.aj-agent{padding:10px 12px;gap:4px}.aj-doing{min-height:0}.aj-team{gap:8px}}
+
+/* прогнозы Журналиста */
+.aj-sub{margin:-4px 0 12px;color:var(--ink-2);font-size:14px;max-width:760px}
+.aj-lbl.l-fc{background:var(--amber);color:#1B1203}
+.aj-fcs{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.aj-fc{background:var(--paper);border:1px solid var(--line);border-left:4px solid var(--aj-jou);border-radius:var(--r-m);padding:12px 14px;display:flex;flex-direction:column;gap:7px}
+.aj-fc.st-hit{border-left-color:var(--stbd)}.aj-fc.st-miss{border-left-color:var(--ink-3)}
+.aj-fc-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.aj-fc-q{font-size:13px;color:var(--ink-2)}
+.aj-fc-a{font-family:var(--aj-serif);font-size:20px;line-height:1.25}
+.aj-fc.st-miss .aj-fc-a{text-decoration:line-through;text-decoration-color:var(--ink-3)}
+.aj-fc-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--ink);font-weight:500}
+.aj-prob{display:block;height:5px;border-radius:3px;background:var(--hover);overflow:hidden}
+.aj-prob span{display:block;height:100%;background:var(--aj-jou)}
+.aj-fc p{margin:0;font-size:13.5px;line-height:1.5;color:var(--ink-2)}
+.aj-fc p small{color:var(--ink-3)}
+.aj-fc-note{font-style:italic}
+.aj-fc-act{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+.aj-fst{font-size:11.5px;font-weight:600;border-radius:999px;padding:2px 8px;white-space:nowrap;background:var(--hover);color:var(--ink-2)}
+.aj-fst.s-hit{background:var(--ok-bg);color:var(--stbd)}.aj-fst.s-miss{background:var(--bad-bg);color:var(--port)}
+.aj-fclist{display:flex;flex-direction:column}
+.aj-fcrow{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) auto auto;gap:12px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:14px}
+.aj-fcrow .q{color:var(--ink-2)}
+.aj-fcrow b{font-family:var(--aj-serif);font-size:16px}
+.aj-fcrow small{color:var(--ink-3);font-size:12.5px;white-space:nowrap}
+.aj-fcrow:hover b{text-decoration:underline}
+.aj-lanes-svg .pt.k-forecast{stroke:var(--amber);stroke-width:3}
+@media (max-width:760px){.aj-fcrow{grid-template-columns:1fr;gap:3px}}

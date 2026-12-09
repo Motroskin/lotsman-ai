@@ -11,7 +11,7 @@ NEWS = "https://example-news.org/company/report-2026"
 
 
 def fake_factory(calls):
-    def fake(case_id, agent, task, web=False, effort="medium", max_out=8000, want_code=False):
+    def fake(case_id, agent, task, web=False, effort="medium", max_out=8000, want_code=False, plain=False):
         phase = db.one("SELECT phase FROM aj_cases WHERE id=?", (case_id,))["phase"]
         has_model = bool(db.one("SELECT 1 FROM aj_tools WHERE case_id=? AND ok=1", (case_id,)))
         calls.append({"agent": agent, "web": web, "phase": phase, "has_model": has_model, "task": task})
@@ -40,9 +40,18 @@ def fake_factory(calls):
         if "Сверь улики" in task:
             return {"say": "Не сходится.", "checks": [{"claim": "20 млн т", "model_says": "6", "verdict": "расходится", "comment": "флота мало"}],
                     "findings": [{"text": "Флота не хватает", "label": "расчёт", "basis": "модель"}]}, {}
+        if "Построй прогнозную модель" in task:
+            return {"say": "Монте-Карло.", "name": "Прогнозная модель", "purpose": "суда", "how": "5000 прогонов",
+                    "_code": "print(json.dumps({'суда': {'p50': 9, 'p10': 8, 'p90': 11}}))"}, {}
+        if "Твоя работа — точные прогнозы" in task:
+            assert "p50" in task, "прогноз опирается на расчёт Детектива"
+            return {"say": "Ставлю на кон.", "forecasts": [
+                {"question": "Сколько судов понадобится", "answer": "9 судов", "value": 9, "unit": "судов", "low": 8, "high": 11,
+                 "probability": 80, "horizon": "2027", "basis": "прогнозная модель", "signals": "фрахт новых судов"},
+                {"question": "Будут ли перевалки", "answer": "да, в Мурманске", "probability": 0.7, "horizon": "зима 2027"}]}, {}
         if "Пиши выпуск" in task:
-            return {"say": "Пишу.", "title": "А ты знал, что флота не хватает?", "lead": "Лид.",
-                    "_md": f"[факт] Заявлено 20 млн т ([источник]({NEWS})). [версия] См. также [чужое](https://fake.example/a) и https://fake.example/b"}, {}
+            assert "9 судов" in task, "прогнозы — в центре выпуска"
+            return {"_text": "```markdown\n# А ты знал, что флота не хватает?\n\n> Лид.\n\n" + "[прогноз] Нужно 9 судов. " * 20 + f"[факт] Заявлено 20 млн т ([источник]({NEWS})). [версия] См. также [чужое](https://fake.example/a) и https://fake.example/b\n```"}, {}
         if "Проверь выпуск" in task:
             return {"say": "Выпускаем.", "ok": True}, {}
         raise AssertionError("неожиданный шаг: " + task[:80])
@@ -59,7 +68,7 @@ def run_all(max_ticks=40):
 def test_full_case_follows_method(users, admin, monkeypatch):
     calls = []
     monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
-    monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"x": 6}'}, []))
+    monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"суда": {"p50": 9}}' if "суда" in code else '{"x": 6}'}, []))
     usage_before = db.one("SELECT COUNT(*) n FROM usage")["n"]
     cid = admin.post("/api/aj/cases", json={"text": "Расследуй компанию Альфа", "kind": "outside"}).json()["id"]
     run_all()
@@ -82,6 +91,13 @@ def test_full_case_follows_method(users, admin, monkeypatch):
     assert db.one("SELECT COUNT(*) n FROM aj_evidence WHERE case_id=?", (cid,))["n"] == 1
     issue = users["sea"].get(f"/api/aj/issues/{plan['issue_id']}").json()
     assert NEWS in issue["body"] and "fake.example" not in issue["body"]
+    assert issue["title"] == "А ты знал, что флота не хватает?" and issue["lead"] == "Лид."
+    # прогнозы: записаны, вероятность в долях, проверку ставит заказчик дела
+    fcs = issue["forecasts"]
+    assert len(fcs) == 2 and fcs[0]["probability"] == 0.8 and fcs[0]["low"] == 8
+    assert users["rail"].post(f"/api/aj/forecasts/{fcs[0]['id']}", json={"status": "hit"}).status_code == 403
+    assert admin.post(f"/api/aj/forecasts/{fcs[0]['id']}", json={"status": "hit", "note": "зафрахтовали"}).status_code == 200
+    assert admin.get("/api/aj").json()["forecasts"]["hit"] >= 1
     # читатели видят выпуск и журнал работы
     home = users["rail"].get("/api/aj").json()
     assert any(i["id"] == plan["issue_id"] for i in home["issues"]) and home["admin"] is False

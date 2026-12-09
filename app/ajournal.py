@@ -28,8 +28,8 @@ from pydantic import BaseModel, Field
 
 from . import db
 
-PHASES = ["brief", "study", "model", "field", "check", "write", "review", "done"]
-PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "model": "Модели", "field": "Поле", "check": "Сверка",
+PHASES = ["brief", "study", "model", "field", "check", "forecast", "write", "review", "done"]
+PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "model": "Модели", "field": "Поле", "check": "Сверка", "forecast": "Прогноз",
                "write": "Текст", "review": "Редактура", "done": "Выпуск"}
 AGENTS = {"detective": "Детектив", "journalist": "Журналист", "eva": "Ева", "system": "Редакция"}
 MAX_CONCEPTS, MAX_MODELS, MAX_FIELD = 12, 3, 5
@@ -64,6 +64,11 @@ CREATE TABLE IF NOT EXISTS aj_issues (
   id INTEGER PRIMARY KEY, case_id INTEGER, title TEXT NOT NULL, lead TEXT, body TEXT NOT NULL, sources TEXT,
   published_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS aj_forecasts (
+  id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, value REAL, unit TEXT,
+  low REAL, high REAL, probability REAL, horizon TEXT, basis TEXT, signals TEXT, status TEXT NOT NULL DEFAULT 'open',
+  note TEXT, resolved_at REAL, created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS aj_usage (
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, case_id INTEGER, agent TEXT, model TEXT, cost REAL NOT NULL
 );
@@ -72,6 +77,14 @@ CREATE TABLE IF NOT EXISTS aj_usage (
 
 def init():
     db.conn().executescript(SCHEMA)
+    # разово: дела, упавшие на тексте выпуска (исправлено 09.12.2026), продолжают с нового этапа «Прогноз»
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_requeue_text_v1','true')")
+    if cur.rowcount == 1:
+        for c in db.q("SELECT id, plan FROM aj_cases WHERE status='failed' AND phase='write'"):
+            plan = json.loads(c["plan"] or "{}")
+            plan["errors"] = 0
+            db.run("UPDATE aj_cases SET status='queued', phase='forecast', plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), c["id"]))
+            log(c["id"], "system", "start", "Сбой на тексте исправлен. Дело продолжается с нового этапа: прогнозы Журналиста.")
     # разово: дела, остановленные из-за неразобранного JSON (исправлено 08.12.2026), возвращаем в очередь
     cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_requeue_json_v1','true')")
     if cur.rowcount == 1:
@@ -122,9 +135,13 @@ BASE = """Вы — редакция журнала «А ты знал?»: Дет
 
 Отвечайте по-русски. Ответ — один JSON-объект в блоке ```json без пояснений вокруг. Поле "say" — одна-две живые реплики вашего персонажа для журнала работы редакции."""
 
+
+BASE_PLAIN = BASE.replace("Ответ — один JSON-объект в блоке ```json без пояснений вокруг. Поле \"say\" — одна-две живые реплики вашего персонажа для журнала работы редакции.",
+                          "Отвечайте ровно в том виде, который просит задача.")
+
 PERSONA = {
     "detective": "Ты — Детектив. Физик и математик по складу ума: сначала устройство мира, потом цифры, потом люди. Говоришь сухо и точно, любишь размерности, порядки величин и проверку на здравый смысл.",
-    "journalist": "Ты — Журналист. Рассказчик и скептик, терпеть не может пересказы чужих статей; ищешь, где официальная история не сходится с арифметикой. Пишешь ярко, но каждое слово можешь подтвердить.",
+    "journalist": "Ты — Журналист. Рассказчик и скептик, терпеть не может пересказы чужих статей. Твоя главная работа — точные прогнозы со стороны: ничего не зная о компании изнутри, по открытым источникам, физике и арифметике предсказать, как будет: где пройдут перевалки и будут ли они вообще, сколько понадобится судов, какие объёмы и когда. Прогноз — это число, место или да/нет с диапазоном, вероятностью и сроком, а не «возможно». Пишешь ярко, но каждое слово можешь подтвердить.",
     "eva": "Ты — Ева, помощница редакции и хранительница метода. Следишь, чтобы изучение шло в правильном порядке: основы → свои модели → новости и утечки → сверка → текст. Не пускаешь в новости, пока нет модели. Строгая, спокойная, говоришь коротко.",
 }
 
@@ -164,7 +181,7 @@ def fence(text, langs=("python", "py")):
     return blocks[-1].strip() if blocks else ""
 
 
-def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_code=False):
+def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_code=False, plain=False):
     """Один шаг агента. Возвращает (dict, найденные ссылки). Тратит бюджет редакции, не платформы."""
     from . import ai
     if db.get_setting("aj_paused", False):
@@ -176,7 +193,7 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_co
         cl = ai.client()
     except Exception as e:  # noqa: BLE001
         raise Stop(str(e))
-    kw = dict(model=ai.models()[mk]["id"], instructions=BASE + "\n\n" + PERSONA[agent], input=task,
+    kw = dict(model=ai.models()[mk]["id"], instructions=(BASE_PLAIN if (plain or want_code) else BASE) + "\n\n" + PERSONA[agent], input=task,
               reasoning={"effort": effort}, max_output_tokens=max_out, store=False, safety_identifier="aj-redaction")
     if web:
         kw["tools"] = [{"type": "web_search"}]
@@ -210,6 +227,8 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_co
     urls.pop("", None)
     text = getattr(r, "output_text", None) or "".join(
         p.get("text", "") for it in items if it.get("type") == "message" for p in (it.get("content") or []))
+    if plain:
+        return {"_text": text, "_cut": getattr(r, "status", "") == "incomplete"}, urls
     out = parse_json(text)
     if out is None and not want_code:
         raise ValueError("Агент вернул ответ не в формате JSON" + (" (ответ обрезан по длине)" if getattr(r, "status", "") == "incomplete" else ""))
@@ -327,11 +346,13 @@ def step_brief(c, plan):
  "concepts": [{{"name": "понятие", "why": "зачем оно нужно для расчёта"}}],  // 4–{MAX_CONCEPTS - 2}, от общего к частному
  "models": [{{"name": "модель", "question": "что она считает и какой вывод проверяет"}}],  // 1–{MAX_MODELS}
  "field": [{{"query": "что искать на этапе поля", "why": "зачем"}}],  // 3–{MAX_FIELD}: отчётность, новости, опубликованные утечки, оценки аналитиков, данные об объектах
- "hypotheses": ["что хотим проверить физикой и арифметикой"]}}"""
+ "hypotheses": ["что хотим проверить физикой и арифметикой"],
+ "forecasts": ["3–6 конкретных вопросов для прогноза со стороны: где будут перевалки и будут ли вообще, сколько судов понадобится, какие объёмы и когда"]}}"""
     out, urls = llm(c["id"], "eva", task, web=True, effort="medium")
     plan.update(target=str(out.get("target") or c["title"])[:120], object=str(out.get("object") or "")[:1500],
                 object_sources=list(urls)[:8], question=str(out.get("question") or c["order_text"])[:600],
                 hypotheses=[str(x)[:300] for x in (out.get("hypotheses") or [])][:8],
+                forecast_q=[str(x)[:300] for x in (out.get("forecasts") or []) if x][:6],
                 concepts=[{"name": str(x.get("name"))[:120], "why": str(x.get("why") or "")[:300], "status": "todo"}
                           for x in (out.get("concepts") or []) if isinstance(x, dict) and x.get("name")][:MAX_CONCEPTS - 2],
                 models=[{"name": str(x.get("name"))[:120], "question": str(x.get("question") or "")[:400], "status": "todo"}
@@ -534,7 +555,111 @@ JSON:
     log(c["id"], "detective", "check", f"Сверка: {sum(1 for x in plan['checks'] if x.get('verdict') == 'сходится')} сходится, "
         f"{sum(1 for x in plan['checks'] if x.get('verdict') == 'расходится')} расходится, {len(plan['findings'])} находок.",
         {"checks": plan["checks"], "findings": plan["findings"]})
+    save_plan(c, plan, "forecast")
+
+
+def _num(x):
+    try:
+        return float(str(x).replace(",", ".").replace(" ", "").replace("\u00a0", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def case_forecasts_text(case_id):
+    rows = db.q("SELECT * FROM aj_forecasts WHERE case_id=? ORDER BY id", (case_id,))
+    return "\n".join(f"- {f['question']} → {f['answer']}" + (f" (диапазон {f['low']:g}–{f['high']:g} {f['unit'] or ''})" if f['low'] is not None and f['high'] is not None else "")
+                     + (f", вероятность {f['probability'] * 100:.0f}%" if f['probability'] is not None else "") + f", срок: {f['horizon'] or '—'}. Основание: {f['basis']}"
+                     for f in rows) or "(прогнозов нет)"
+
+
+def step_forecast(c, plan):
+    """Главная работа Журналиста: точные прогнозы со стороны. Сначала Детектив считает прогнозную модель с неопределённостью."""
+    qs = plan.get("forecast_q") or ["Будут ли перевалки и где именно", "Сколько судов понадобится", "Какие объёмы и в какие сроки"]
+    base = f"""{kind_line(c)} Объект: {plan.get('target')}. Главный вопрос: {plan.get('question')}
+Мы смотрим СО СТОРОНЫ: ничего не знаем о компании изнутри, только заметки, наши модели и открытые улики.
+
+ЗАМЕТКИ РЕДАКЦИИ:
+{case_notes(plan, 16000)}
+МОДЕЛИ:
+{case_tools_text(c['id'])[:8000]}
+УЛИКИ:
+{case_evidence_text(c['id'])[:8000]}
+СВЕРКА:
+{json.dumps({'checks': plan.get('checks', []), 'findings': plan.get('findings', [])}, ensure_ascii=False)[:6000]}
+
+ВОПРОСЫ ДЛЯ ПРОГНОЗА:
+""" + "\n".join(f"{i + 1}. {q}" for i, q in enumerate(qs))
+    if not plan.get("fc_model_done"):
+        task = base + """
+
+Построй прогнозную модель: по каждому вопросу посчитай ответ с неопределённостью методом Монте-Карло (не меньше 5000 прогонов). Входные параметры — диапазоны из заметок и улик (явно), допущения — с пометкой. Для количественных вопросов — медиана, P10, P90; для «да/нет» и «где» — вероятности вариантов.
+Ответ — ДВА блока. Первый ```json: {"say": "реплика Детектива", "name": "Прогнозная модель", "purpose": "что прогнозирует", "how": "как работает простыми словами", "params": [{"name": "", "value": "", "unit": "", "basis": ""}]}
+Второй ```python: код без сети и файлов; в конце print(json.dumps(result, ensure_ascii=False)), где result — словарь по вопросам с числами."""
+        out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000, want_code=True)
+        code = out.get("_code") or ""
+        res, files = run_code(("import json\n" if "import json" not in code else "") + code) if code.strip() else ({"ok": False, "stderr": "нет кода"}, [])
+        ok = bool(res.get("ok")) and bool((res.get("stdout") or "").strip())
+        result = (res.get("stdout") or "")[-6000:] if ok else (res.get("stderr") or res.get("stdout") or "ошибка")[-3000:]
+        tid = db.run("INSERT INTO aj_tools(case_id,name,purpose,how,params,code,result,ok,files,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                     (c["id"], str(out.get("name") or "Прогнозная модель")[:160], str(out.get("purpose") or "")[:1000], str(out.get("how") or "")[:5000],
+                      json.dumps(out.get("params") or [], ensure_ascii=False)[:8000], code[:60000], result, int(ok),
+                      json.dumps([f["name"] for f in files]), time.time()))
+        log(c["id"], "detective", "say", out.get("say") or "Считаю прогнозную модель.")
+        log(c["id"], "detective", "tool" if ok else "error", "Прогнозная модель посчитана." if ok else "Прогнозная модель не посчиталась — Журналист прогнозирует по основным моделям.",
+            {"tool_id": tid, "result" if ok else "stderr": result[:1500]})
+        plan["fc_model_done"] = True
+        return save_plan(c, plan)
+    fc_model = db.one("SELECT result FROM aj_tools WHERE case_id=? AND name LIKE '%рогноз%' AND ok=1 ORDER BY id DESC LIMIT 1", (c["id"],))
+    task = base + f"""
+
+РАСЧЁТ ПРОГНОЗНОЙ МОДЕЛИ ДЕТЕКТИВА:
+{(fc_model or {}).get('result') or '(не посчиталась — опирайся на основные модели)'}
+
+Твоя работа — точные прогнозы. По каждому вопросу: конкретный ответ (число, место, да/нет), диапазон P10–P90 для чисел, вероятность, срок, на чём держится (модель/улика), и сигналы, по которым будет видно, сбывается прогноз или нет. Никаких «возможно» без числа. Если честно предсказать нельзя — так и скажи и назови, каких данных не хватает.
+JSON:
+{{"say": "реплика Журналиста",
+ "forecasts": [{{"question": "вопрос", "answer": "точный ответ одной фразой", "value": число или null, "unit": "единицы",
+   "low": число или null, "high": число или null, "probability": 0.0–1.0, "horizon": "к какому сроку", "basis": "на чём держится",
+   "signals": "что увидим, если прогноз верен / неверен"}}]}}"""
+    out, _ = llm(c["id"], "journalist", task, web=False, effort="medium", max_out=16000)
+    n = 0
+    for f in out.get("forecasts") or []:
+        if not isinstance(f, dict) or not f.get("question") or not f.get("answer"):
+            continue
+        p = _num(f.get("probability"))
+        if p is not None and p > 1:
+            p = p / 100
+        db.run("INSERT INTO aj_forecasts(case_id,question,answer,value,unit,low,high,probability,horizon,basis,signals,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+               (c["id"], str(f["question"])[:300], str(f["answer"])[:600], _num(f.get("value")), str(f.get("unit") or "")[:30],
+                _num(f.get("low")), _num(f.get("high")), None if p is None else min(1, max(0, p)), str(f.get("horizon") or "")[:80],
+                str(f.get("basis") or "")[:800], str(f.get("signals") or "")[:800], time.time()))
+        n += 1
+    if not n:
+        raise ValueError("Журналист не дал ни одного прогноза")
+    log(c["id"], "journalist", "say", out.get("say") or "Ставлю на кон.")
+    log(c["id"], "journalist", "forecast", f"Прогнозов: {n}. Проверим, когда наступит срок.")
     save_plan(c, plan, "write")
+
+
+def split_article(text, fallback_title):
+    """Выпуск — обычный Markdown: первая строка «# Заголовок», затем лид «> …», затем текст."""
+    t = (text or "").strip()
+    m = re.match(r"^```(?:markdown|md)?[ \t]*\n(.*?)(?:\n```\s*)?$", t, re.S)
+    if m:
+        t = m.group(1).strip()
+    title, lead, lines = fallback_title, "", t.splitlines()
+    if lines and lines[0].startswith("# "):
+        title = lines[0][2:].strip()
+        lines = lines[1:]
+    while lines and not lines[0].strip():
+        lines = lines[1:]
+    if lines and lines[0].startswith(">"):
+        q = []
+        while lines and lines[0].startswith(">"):
+            q.append(lines[0].lstrip("> ").strip())
+            lines = lines[1:]
+        lead = " ".join(q)
+    return title[:200], lead[:1200], "\n".join(lines).strip()
 
 
 def known_urls(case_id, plan):
@@ -574,17 +699,20 @@ def step_write(c, plan):
 {json.dumps({'checks': plan.get('checks', []), 'findings': plan.get('findings', [])}, ensure_ascii=False)[:9000]}
 {('Ева вернула текст. Исправь: ' + '; '.join(fixes)) if fixes else ''}
 
-Правила текста: каждое утверждение помечено [факт] (со ссылкой), [расчёт] (из нашей модели) или [версия] (наша гипотеза, так и сказано). Ссылки — только из улик и заметок выше. Люди — только в публичной роли. Структура: заголовок «А ты знал, что…», лид, разделы «С чего мы начали», «Что говорит физика и арифметика», «Что пишут и что утекло», «Где не сходится», «Что это значит», «Как мы считали» (кратко о моделях), «Источники».
+ПРОГНОЗЫ РЕДАКЦИИ (главное в выпуске):
+{case_forecasts_text(c['id'])[:6000]}
 
-Ответ — ДВА блока подряд. Первый — ```json: {{"say": "реплика Журналиста", "title": "заголовок", "lead": "лид 2–3 предложения"}}
-Второй — ```markdown с полным текстом выпуска."""
-    out, _ = llm(c["id"], "journalist", task, web=False, effort="medium", max_out=32000, want_code=True)
-    if not out.get("_md"):
-        raise ValueError("Журналист не прислал текст выпуска")
+Правила текста: каждое утверждение помечено [факт] (со ссылкой), [расчёт] (из нашей модели), [прогноз] (наш прогноз с диапазоном, вероятностью и сроком) или [версия] (гипотеза, так и сказано). Ссылки — только из улик и заметок выше. Люди — только в публичной роли.
+Структура: «С чего мы начали», «Что говорит физика и арифметика», «Что пишут и что утекло», «Где не сходится», «Наш прогноз» — главный раздел: таблица вопрос / прогноз / диапазон / вероятность / срок и объяснение каждого, «Как проверить нас» — сигналы, «Как мы считали», «Источники».
+
+Ответ — ТОЛЬКО текст выпуска в Markdown, без JSON и без пояснений. Первая строка — «# А ты знал, что…» (заголовок), затем лид из 2–3 предложений строками, начинающимися с «> », затем текст."""
+    out, _ = llm(c["id"], "journalist", task, web=False, effort="medium", max_out=32000, plain=True)
+    title, lead, body = split_article(out["_text"], plan.get("target") or c["title"])
+    if len(body) < 300:
+        raise ValueError("Журналист не прислал текст выпуска" + (" (ответ обрезан по длине)" if out.get("_cut") else ""))
     urls = known_urls(c["id"], plan)
-    plan["draft"] = {"title": str(out.get("title") or plan.get("target"))[:200], "lead": str(out.get("lead") or "")[:1200],
-                     "body": strip_unknown_links(out["_md"], urls)[:60000]}
-    log(c["id"], "journalist", "say", out.get("say") or "Текст готов.")
+    plan["draft"] = {"title": title, "lead": lead, "body": strip_unknown_links(body, urls)[:60000]}
+    log(c["id"], "journalist", "say", "Текст готов. Прогнозы — в центре выпуска.")
     log(c["id"], "journalist", "draft", f"Черновик: «{plan['draft']['title']}».")
     save_plan(c, plan, "review")
 
@@ -597,7 +725,7 @@ def step_review(c, plan):
 Текст:
 {d['body'][:30000]}
 
-Чек-лист: (1) каждое утверждение помечено [факт]/[расчёт]/[версия]; (2) у фактов есть ссылки; (3) версии не выданы за факты; (4) нет частных лиц и личной жизни, люди — только в публичной роли; (5) утечки — только опубликованные; (6) расчёты опираются на модели редакции; (7) нет готовых обвинений в преступлениях без решения суда или официального документа.
+Чек-лист: (1) каждое утверждение помечено [факт]/[расчёт]/[прогноз]/[версия]; у прогнозов есть диапазон, вероятность и срок; (2) у фактов есть ссылки; (3) версии не выданы за факты; (4) нет частных лиц и личной жизни, люди — только в публичной роли; (5) утечки — только опубликованные; (6) расчёты опираются на модели редакции; (7) нет готовых обвинений в преступлениях без решения суда или официального документа.
 JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что исправить"]}}"""
     out, _ = llm(c["id"], "eva", task, web=False, effort="low", max_out=6000)
     if not out.get("ok") and not plan.get("revised"):
@@ -616,7 +744,7 @@ JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что испра
 
 
 STEPS = {"brief": step_brief, "study": step_study, "model": step_model, "field": step_field, "check": step_check,
-         "write": step_write, "review": step_review}
+         "forecast": step_forecast, "write": step_write, "review": step_review}
 
 
 def next_case():
@@ -675,6 +803,11 @@ class OrderIn(BaseModel):
     kind: str = Field(default="investigate", pattern="^(investigate|outside)$")
 
 
+class ResolveIn(BaseModel):
+    status: str = Field(pattern="^(open|hit|miss)$")
+    note: str = Field(default="", max_length=600)
+
+
 class AjSettings(BaseModel):
     limit_usd: float | None = Field(default=None, ge=0, le=10000)
     model: str | None = Field(default=None, max_length=20)
@@ -695,7 +828,11 @@ def mount(app, current_user, admin_user):
     def aj_home(u=Depends(current_user)):
         from . import ai
         st = db.get_setting("aj_engine") or {"state": "idle", "msg": "Ждём заказа"}
+        fc = db.one("SELECT SUM(status='open') o, SUM(status='hit') h, SUM(status='miss') m FROM aj_forecasts")
         return {"issues": db.q("SELECT id,case_id,title,lead,published_at FROM aj_issues ORDER BY published_at DESC LIMIT 100"),
+                "forecasts": {"open": fc["o"] or 0, "hit": fc["h"] or 0, "miss": fc["m"] or 0,
+                              "latest": db.q("SELECT f.id,f.case_id,f.question,f.answer,f.probability,f.horizon,f.status,c.title case_title "
+                                             "FROM aj_forecasts f JOIN aj_cases c ON c.id=f.case_id ORDER BY f.id DESC LIMIT 6")},
                 "cases": [_case_public(c) for c in db.q("SELECT * FROM aj_cases ORDER BY CASE WHEN status IN ('active','queued') THEN 0 ELSE 1 END, id DESC LIMIT 50")],
                 "notes": db.one("SELECT COUNT(*) n FROM aj_notes")["n"], "tools": db.one("SELECT COUNT(*) n FROM aj_tools WHERE ok=1")["n"],
                 "budget": {"spent": round(spent_month(), 2), "limit": limit_usd(), "paused": bool(db.get_setting("aj_paused", False)),
@@ -723,6 +860,7 @@ def mount(app, current_user, admin_user):
                 "can_manage": u["role"] == "admin" or c["created_by"] == u["id"],
                 "tools": db.q("SELECT id,name,purpose,ok,created_at FROM aj_tools WHERE case_id=? ORDER BY id", (cid,)),
                 "evidence": db.q("SELECT * FROM aj_evidence WHERE case_id=? ORDER BY id", (cid,)),
+                "forecasts": db.q("SELECT * FROM aj_forecasts WHERE case_id=? ORDER BY id", (cid,)),
                 "engine": db.get_setting("aj_engine") or {}}
 
     def own_or_admin(cid, u):
@@ -767,7 +905,7 @@ def mount(app, current_user, admin_user):
     @app.delete("/api/aj/cases/{cid}")
     def aj_case_del(cid: int, u=Depends(current_user)):
         own_or_admin(cid, u)
-        for t in ("aj_log", "aj_evidence", "aj_tools", "aj_issues"):
+        for t in ("aj_log", "aj_evidence", "aj_tools", "aj_issues", "aj_forecasts"):
             db.run(f"DELETE FROM {t} WHERE case_id=?", (cid,))
         db.run("DELETE FROM aj_cases WHERE id=?", (cid,))
         return {"ok": True}
@@ -779,7 +917,20 @@ def mount(app, current_user, admin_user):
             raise HTTPException(404, "Выпуск не найден")
         i["sources"] = json.loads(i["sources"] or "[]")
         i["tools"] = db.q("SELECT id,name,purpose FROM aj_tools WHERE case_id=? AND ok=1 ORDER BY id", (i["case_id"],))
+        i["forecasts"] = db.q("SELECT * FROM aj_forecasts WHERE case_id=? ORDER BY id", (i["case_id"],))
         return i
+
+    @app.post("/api/aj/forecasts/{fid}")
+    def aj_forecast_resolve(fid: int, b: ResolveIn, u=Depends(current_user)):
+        f = db.one("SELECT * FROM aj_forecasts WHERE id=?", (fid,))
+        if not f:
+            raise HTTPException(404, "Прогноз не найден")
+        own_or_admin(f["case_id"], u)
+        db.run("UPDATE aj_forecasts SET status=?, note=?, resolved_at=? WHERE id=?",
+               (b.status, b.note.strip()[:600], time.time() if b.status != "open" else None, fid))
+        log(f["case_id"], "system", "resolve", f"Прогноз «{f['question']}»: " + {"hit": "сбылся", "miss": "не сбылся", "open": "снова ждёт срока"}[b.status]
+            + (f". {b.note.strip()}" if b.note.strip() else ""))
+        return {"ok": True}
 
     @app.delete("/api/aj/issues/{iid}")
     def aj_issue_del(iid: int, u=Depends(admin_user)):
