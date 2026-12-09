@@ -71,6 +71,7 @@ async function viewJournal() {
     h("div", { class: "aj-strip" },
       h("span", { class: "aj-state s-" + (d.engine.state || "idle") }, h("i"), d.engine.msg || "Ждём заказа"),
       h("a", { href: "#/journal/notes" }, `Записная книжка · ${d.notes}`),
+      h("a", { href: "#/journal/graph" }, `Картотека · ${nf((d.graph || {}).nodes)} сущностей`),
       h("span", {}, `Моделей посчитано · ${d.tools}`),
       h("span", { class: "aj-budget", title: "Общий месячный бюджет редакции, отдельный от лимитов платформы" },
         h("span", { class: "bar" }, h("span", { style: `width:${Math.min(100, B.spent / Math.max(B.limit, 0.01) * 100)}%` })),
@@ -236,6 +237,7 @@ function ajLanes(rows) {
 
 async function viewJournalCase(id) {
   ajStop();
+  if (PW.off) { PW.off(); PW.off = null; }
   const box = pageWrap();
   box.classList.add("aj");
   let d;
@@ -245,6 +247,12 @@ async function viewJournalCase(id) {
   const side = h("aside", { class: "aj-plan" });
   const head = h("div", { class: "aj-case-head" });
   const team = h("div"), lanes = h("div"), fcBox = h("div");
+  const graph = ajGraphPanel({ caseId: id, height: Math.min(620, Math.max(420, innerHeight - 260)) });
+  let graphTimer = 0;
+  const graphSec = h("section", { class: "aj-sec", id: "ajg-case" }, h("h2", { class: "aj-h2 ajg-h2" }, "Картотека дела",
+    h("a", { href: "#/journal/graph" }, "Вся картотека редакции")),
+    h("p", { class: "aj-sub" }, "Ева раскладывает каждый шаг по онтологии: сущности, связи и числа с источниками. Агенты думают по этому графу: берут из него окрестность объекта, видят пробелы и расхождения."),
+    graph);
   let all = [];
   AJ.last = 0;
   const paint = data => {
@@ -295,6 +303,7 @@ async function viewJournalCase(id) {
       if (r.data?.issue_id) extra.push(h("a", { href: "#/journal/issue/" + r.data.issue_id }, "Читать выпуск"));
       if (r.data?.result) extra.push(h("pre", { class: "aj-res" }, r.data.result));
       if (r.data?.fix) extra.push(h("p", { class: "aj-fix" }, r.data.fix));
+      if (r.kind === "graph" || r.data?.gaps) extra.push(h("button", { type: "button", class: "ajg-link", onclick: () => graphSec.scrollIntoView({ behavior: "smooth" }) }, "Открыть картотеку"));
       if (r.data?.fixes) extra.push(h("ul", { class: "aj-fix" }, ...r.data.fixes.map(f => h("li", {}, f))));
       if (r.data?.findings?.length) extra.push(h("ul", { class: "aj-find" }, ...r.data.findings.map(f => h("li", {}, h("span", { class: "aj-lbl l-" + (AJ_LBL[f.label] || "ver") }, f.label || "версия"), " ", f.text))));
       const prev = feed.lastElementChild;
@@ -305,15 +314,19 @@ async function viewJournalCase(id) {
           h("p", {}, r.text), extra.length ? h("div", { class: "aj-extra" }, ...extra) : null)));
     }
   };
-  ajFill(box, head, team, fcBox, lanes, h("div", { class: "aj-case-body" }, h("section", {}, h("h2", { class: "aj-h2" }, "Журнал работы"), feed), side));
+  ajFill(box, head, team, fcBox, lanes, graphSec, h("div", { class: "aj-case-body" }, h("section", {}, h("h2", { class: "aj-h2" }, "Журнал работы"), feed), side));
   paint(d); addLog(d.log);
   if (!d.log.length) feed.append(h("p", { class: "note" }, "Редакция ещё не начала."));
   const live = c => c.status === "active" || c.status === "queued";
   if (live(d.case)) AJ.timer = setInterval(async () => {
     if (document.hidden || !location.hash.startsWith("#/journal/case/" + id)) return;
-    try { const n = await api(`/api/aj/cases/${id}?after=${AJ.last}`); paint(n); if (n.log.length) addLog(n.log); if (!live(n.case)) ajStop(); } catch (_) {}
+    try {
+      const n = await api(`/api/aj/cases/${id}?after=${AJ.last}`); paint(n);
+      if (n.log.length) { addLog(n.log); if (n.log.some(r => r.kind === "graph" || r.kind === "tool" || r.kind === "check" || r.kind === "forecast")) { clearTimeout(graphTimer); graphTimer = setTimeout(() => graph.reload(), 1500); } }
+      if (!live(n.case)) ajStop();
+    } catch (_) {}
   }, 5000);
-  PW.off = ajStop;
+  PW.off = () => { ajStop(); clearTimeout(graphTimer); graph.destroy(); };
 }
 
 /* ---------- выпуск ---------- */

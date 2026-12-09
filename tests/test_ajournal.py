@@ -12,6 +12,20 @@ NEWS = "https://example-news.org/company/report-2026"
 
 def fake_factory(calls):
     def fake(case_id, agent, task, web=False, effort="medium", max_out=8000, want_code=False, plain=False):
+        if "картотеку редакции" in task:
+            calls.append({"agent": agent, "web": web, "phase": "graph", "has_model": True, "task": task})
+            if "улики с поля" in task:
+                return {"entities": [{"name": "ПАО «Компания Альфа»", "type": "company", "aliases": ["Альфа"]}, {"name": "СПГ", "type": "commodity"}],
+                        "triples": [{"s": "Компания Альфа", "s_type": "company", "p": "produces", "o": "СПГ", "o_type": "commodity", "source_url": NEWS},
+                                    {"s": "СПГ", "s_type": "commodity", "p": "owns", "o": "Компания Альфа", "o_type": "company", "source_url": NEWS},
+                                    {"s": "Компания Альфа", "s_type": "company", "p": "sells_to", "o": "Рынок Азии", "o_type": "market", "source_url": "https://made-up.example/x"}],
+                        "metrics": [{"entity": "Альфа", "entity_type": "company", "name": "вывоз", "value": 20, "unit": "млн т/год", "year": "2026", "source_url": NEWS}]}, {}
+            if "заметку" in task:
+                return {"entities": [{"name": "СПГ", "type": "commodity"}],
+                        "triples": [{"s": "СПГ", "s_type": "commodity", "p": "produces", "o": "Завод Бета", "o_type": "facility", "source_url": WIKI},
+                                    {"s": "СПГ", "s_type": "commodity", "p": "is_a", "o": "Природный газ", "o_type": "concept", "source_url": WIKI}],
+                        "metrics": []}, {}
+            return {"entities": [], "triples": [], "metrics": []}, {}
         phase = db.one("SELECT phase FROM aj_cases WHERE id=?", (case_id,))["phase"]
         has_model = bool(db.one("SELECT 1 FROM aj_tools WHERE case_id=? AND ok=1", (case_id,)))
         calls.append({"agent": agent, "web": web, "phase": phase, "has_model": has_model, "task": task})
@@ -32,14 +46,19 @@ def fake_factory(calls):
             assert "−162" in task, "модель строится по заметкам редакции"
             return {"say": "Считаю.", "name": "Оборот флота", "purpose": "рейсы", "how": "делим год на рейс",
                     "params": [{"name": "v", "value": "19", "unit": "уз", "basis": "допущение"}],
+                    "maps": [{"entity": "Компания Альфа", "entity_type": "company", "metric": "вывоз", "unit": "млн т/год", "result_key": "x"}],
                     "_code": "params={'a': 2}\nresult={'x': params['a'] * 3}\nprint(json.dumps(result))"}, {}
         if "Теперь твой выход: поле" in task:
             return {"say": "В поле.", "evidence": [
                 {"claim": "Компания заявила вывоз 20 млн т", "source_url": NEWS, "source_name": "Новости", "date": "2026-11-01", "kind": "media", "reliability": "medium"},
                 {"claim": "Слух без ссылки", "source_url": "https://rumor.example/x", "kind": "leak"}]}, {ajournal._clean_url(NEWS): "Новости"}
         if "Сверь улики" in task:
-            return {"say": "Не сходится.", "checks": [{"claim": "20 млн т", "model_says": "6", "verdict": "расходится", "comment": "флота мало"}],
-                    "findings": [{"text": "Флота не хватает", "label": "расчёт", "basis": "модель"}]}, {}
+            assert "РАСХОЖДЕНИЯ ЧИСЕЛ" in task and "[факт" in task, "сверка видит расхождение расчёта и заявления в картотеке"
+            m = db.one("SELECT id FROM aj_tools WHERE case_id=? ORDER BY id LIMIT 1", (case_id,))["id"]
+            e = db.one("SELECT id FROM aj_evidence WHERE case_id=? ORDER BY id LIMIT 1", (case_id,))["id"]
+            return {"say": "Не сходится.", "checks": [{"claim": "20 млн т", "evidence": f"E{e}", "model": f"M{m}", "model_says": "6", "verdict": "расходится", "comment": "флота мало"}],
+                    "hypotheses": [{"id": "H1", "verdict": "подтверждена", "by": [f"M{m}"]}],
+                    "findings": [{"text": "Флота не хватает", "label": "расчёт", "basis": "модель", "by": [f"M{m}"], "refutes": [f"E{e}"], "about": ["Альфа"]}]}, {}
         if "Построй прогнозную модель" in task:
             return {"say": "Монте-Карло.", "name": "Прогнозная модель", "purpose": "суда", "how": "5000 прогонов",
                     "_code": "print(json.dumps({'суда': {'p50': 9, 'p10': 8, 'p90': 11}}))"}, {}
@@ -47,7 +66,7 @@ def fake_factory(calls):
             assert "p50" in task, "прогноз опирается на расчёт Детектива"
             return {"say": "Ставлю на кон.", "forecasts": [
                 {"question": "Сколько судов понадобится", "answer": "9 судов", "value": 9, "unit": "судов", "low": 8, "high": 11,
-                 "probability": 80, "horizon": "2027", "basis": "прогнозная модель", "signals": "фрахт новых судов"},
+                 "probability": 80, "horizon": "2027", "basis": "прогнозная модель", "signals": "фрахт новых судов", "by": ["M1", "M999"], "about": "Компания Альфа"},
                 {"question": "Будут ли перевалки", "answer": "да, в Мурманске", "probability": 0.7, "horizon": "зима 2027"}]}, {}
         if "Пиши выпуск" in task:
             assert "9 судов" in task, "прогнозы — в центре выпуска"
@@ -88,7 +107,8 @@ def test_full_case_follows_method(users, admin, monkeypatch):
     plan = json.loads(c["plan"])
     assert any(x["name"] == "Газовоз" and x["status"] == "done" for x in plan["concepts"])
     # улика без ссылки отброшена; чужие ссылки вырезаны из текста
-    assert db.one("SELECT COUNT(*) n FROM aj_evidence WHERE case_id=?", (cid,))["n"] == 1
+    assert db.one("SELECT COUNT(*) n FROM aj_evidence WHERE case_id=?", (cid,))["n"] == len(plan["field"])
+    assert not db.one("SELECT 1 FROM aj_evidence WHERE source_url LIKE '%rumor%'")
     issue = users["sea"].get(f"/api/aj/issues/{plan['issue_id']}").json()
     assert NEWS in issue["body"] and "fake.example" not in issue["body"]
     assert issue["title"] == "А ты знал, что флота не хватает?" and issue["lead"] == "Лид."
@@ -185,3 +205,62 @@ def test_llm_retries_cut_off_answer(monkeypatch):
     monkeypatch.setattr(ai, "_cost", lambda *a: (0.01, {}))
     out, _ = ajournal.llm(None, "eva", "задача", max_out=1000, effort="high")
     assert out["say"] == "готово" and calls[1]["max_output_tokens"] == 3000 and calls[1]["reasoning"]["effort"] == "medium"
+
+
+def test_graph_knowledge_and_reasoning(users, admin, monkeypatch):
+    from app import ajgraph
+    calls = []
+    monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
+    monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"суда": {"p50": 9}}' if "суда" in code else 'считаю\n{"x": 6}'}, []))
+    cid = admin.post("/api/aj/cases", json={"text": "Расследуй компанию Альфа"}).json()["id"]
+    run_all()
+    assert db.one("SELECT status FROM aj_cases WHERE id=?", (cid,))["status"] == "done"
+    alpha = ajgraph.find("Альфа")
+    assert alpha and alpha["type"] == "company" and ajgraph.find("ПАО Компания Альфа")["id"] == alpha["id"], "одна сущность — один узел"
+    rels = {(r["s"], r["rel"], r["d"]) for r in db.q("SELECT a.name s, e.rel, b.name d FROM aj_edges e JOIN aj_nodes a ON a.id=e.src JOIN aj_nodes b ON b.id=e.dst")}
+    assert ("Компания Альфа", "produces", "СПГ") in rels
+    assert ("Завод Бета", "produces", "СПГ") in rels, "связь, записанная наоборот, развёрнута по онтологии"
+    assert not any(r[1] == "owns" and r[0] == "СПГ" for r in rels), "связь вне онтологии отброшена"
+    assert not ajgraph.find("Рынок Азии"), "связь без подтверждённой ссылки не попала в картотеку"
+    # провенанс: факт со ссылкой и номером улики
+    e = db.one("SELECT prov FROM aj_edges e JOIN aj_nodes a ON a.id=e.src WHERE a.id=? AND e.rel='produces'", (alpha["id"],))
+    pr = json.loads(e["prov"])
+    assert pr[0]["l"] == "факт" and pr[0]["u"] == NEWS and pr[0].get("ev")
+    # расчёт против заявления: 6 против 20 — расхождение
+    cf = ajgraph.conflicts()
+    assert cf and cf[0]["calc_vs_fact"] and cf[0]["ratio"] > 3
+    # пробелы по компетентностным вопросам превратились в задания для поля
+    plan = json.loads(db.one("SELECT plan FROM aj_cases WHERE id=?", (cid,))["plan"])
+    assert any(f.get("gap") for f in plan["field"])
+    # слой рассуждений: модель, улика, гипотеза, находка, прогноз и их связи
+    types = {r["type"] for r in db.q("SELECT n.type FROM aj_nodes n JOIN aj_node_cases nc ON nc.node_id=n.id WHERE nc.case_id=?", (cid,))}
+    assert {"model", "evidence", "hypothesis", "finding", "forecast", "note"} <= types
+    rr = {r["rel"] for r in db.q("SELECT e.rel FROM aj_edges e JOIN aj_node_cases nc ON nc.node_id=e.src WHERE nc.case_id=?", (cid,))}
+    assert {"refutes", "derives_from", "predicts", "supports", "computed_by"} <= rr
+    # API: граф дела с вопросами и расхождениями, узел с происхождением, онтология
+    g = users["rail"].get(f"/api/aj/graph?case={cid}").json()
+    assert g["target"] == alpha["id"] and g["cq"] and g["conflicts"] and len(g["nodes"]) >= 8
+    assert all({"s", "d"} <= set(x) or {"src", "dst"} <= set(x) for x in g["edges"])
+    d = users["rail"].get(f"/api/aj/graph/node/{alpha['id']}").json()
+    assert d["node"]["name"] == "Компания Альфа" and d["cq"] and any(x["rel"] == "produces" for x in d["edges"]) and d["refs"]["evidence"]
+    o = users["rail"].get("/api/aj/ontology").json()
+    assert any(c["key"] == "vessel" for c in o["classes"]) and any(r["key"] == "transships_at" for r in o["relations"])
+    assert users["rail"].get("/api/aj/graph").json()["nodes"]
+    assert admin.get("/api/aj").json()["graph"]["nodes"] > 0
+    # удаление дела: рассуждения уходят, знания остаются
+    admin.delete(f"/api/aj/cases/{cid}")
+    assert ajgraph.find("Альфа")
+    assert not db.one("SELECT 1 FROM aj_nodes WHERE ref LIKE ?", (f"find:{cid}:%",))
+
+
+def test_graph_backfill_when_idle(admin, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
+    now = __import__("time").time()
+    nid = db.run("INSERT INTO aj_notes(topic,norm,summary,facts,formulas,sources,case_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                 ("Старая заметка", "стар замет", "…", json.dumps([{"text": "СПГ производит завод", "source_url": WIKI}]), "[]", "[]", None, now, now))
+    for _ in range(5):
+        if not ajournal.tick():
+            break
+    assert db.one("SELECT graph_at FROM aj_notes WHERE id=?", (nid,))["graph_at"]
+    assert any("заметку «Старая заметка»" in c["task"] for c in calls)

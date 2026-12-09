@@ -61,7 +61,7 @@ ROUTE_POLICY = {
     # «А ты знал?» — отдельная редакция, общая для всех кабинетов; читают и заказывают все, бюджет и модель — у администратора
     "/api/aj": "account", "/api/aj/cases/{cid}": "account", "/api/aj/issues/{iid}": "account", "/api/aj/notes": "account",
     "/api/aj/notes/{nid}": "account", "/api/aj/tools/{tid}": "account", "/api/aj/file/{name}": "account", "/api/aj/forecasts/{fid}": "account",
-    "/api/aj/cases": "account", "/api/aj/cases/{cid}/stop": "account", "/api/aj/cases/{cid}/resume": "account", "/api/aj/settings": "admin", "/api/admin/pending-credentials": "admin",
+    "/api/aj/cases": "account", "/api/aj/cases/{cid}/stop": "account", "/api/aj/cases/{cid}/resume": "account", "/api/aj/settings": "admin", "/api/aj/graph": "account", "/api/aj/graph/node/{nid}": "account", "/api/aj/ontology": "account", "/api/admin/pending-credentials": "admin",
     "/api/admin/source": "admin", "/api/admin/source/file": "admin", "/api/admin/prompts": "admin",
     "/api/admin/prompts/{key}": "admin",
     "/api/state": "public", "/api/setup": "public", "/api/register": "public", "/api/login": "public",

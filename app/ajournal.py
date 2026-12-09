@@ -11,7 +11,11 @@
   4. Ворота (Ева): в новости — только после того, как есть хотя бы одна посчитанная модель.
   5. Поле (Журналист): отчётность, новости, опубликованные утечки, оценки аналитиков. Тоже только со ссылками.
   6. Сверка (Детектив): что из заявленного сходится с физикой и арифметикой, а что нет.
-  7. Текст (Журналист) и редактура (Ева): каждое утверждение помечено как факт, расчёт или версия.
+  7. Прогноз (Детектив считает Монте-Карло, Журналист даёт точные прогнозы со стороны).
+  8. Текст (Журналист) и редактура (Ева): каждое утверждение помечено как факт, расчёт, прогноз или версия.
+Картотека (ajgraph): после каждого шага Ева раскладывает новое знание в граф по онтологии — сущности, связи и числа
+с происхождением. Агенты получают не всю книжку, а подграф вокруг объекта; пробелы по компетентностным вопросам
+превращаются в задания для поля; расхождения чисел (расчёт против заявления) идут на сверку.
 Агенты «ничего не знают»: любое утверждение берётся из заметок или из найденного источника со ссылкой.
 """
 import datetime as dt
@@ -26,7 +30,7 @@ from fastapi import Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import db
+from . import ajgraph, db
 
 PHASES = ["brief", "study", "model", "field", "check", "forecast", "write", "review", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "model": "Модели", "field": "Поле", "check": "Сверка", "forecast": "Прогноз",
@@ -77,6 +81,15 @@ CREATE TABLE IF NOT EXISTS aj_usage (
 
 def init():
     db.conn().executescript(SCHEMA)
+    ajgraph.init()
+    # разово: слой рассуждений картотеки для дел, сделанных до появления графа (без вызовов ИИ)
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_graph_sync_v1','true')")
+    if cur.rowcount == 1:
+        for c in db.q("SELECT id, plan FROM aj_cases"):
+            try:
+                graph_sync(c["id"], json.loads(c["plan"] or "{}"))
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
     # разово: дела, упавшие на тексте выпуска (исправлено 09.12.2026), продолжают с нового этапа «Прогноз»
     cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_requeue_text_v1','true')")
     if cur.rowcount == 1:
@@ -303,14 +316,114 @@ def case_notes(plan, limit_chars=40000):
 
 def case_tools_text(case_id):
     rows = db.q("SELECT * FROM aj_tools WHERE case_id=? ORDER BY id", (case_id,))
-    return "\n".join(f"### Модель «{t['name']}»\nЗачем: {t['purpose']}\nКак работает: {t['how']}\nПараметры: {t['params']}\n"
+    return "\n".join(f"### [M{t['id']}] Модель «{t['name']}»\nЗачем: {t['purpose']}\nКак работает: {t['how']}\nПараметры: {t['params']}\n"
                      f"Результат: {(t['result'] or '')[:3000]}" for t in rows) or "(моделей нет)"
 
 
 def case_evidence_text(case_id):
     rows = db.q("SELECT * FROM aj_evidence WHERE case_id=? ORDER BY id", (case_id,))
-    return "\n".join(f"- [{e['kind']}, {e['reliability']}] {e['claim']} — {e['source_name'] or ''} {e['source_date'] or ''} {e['source_url']}"
+    return "\n".join(f"- [E{e['id']}] ({e['kind']}, {e['reliability']}) {e['claim']} — {e['source_name'] or ''} {e['source_date'] or ''} {e['source_url']}"
                      for e in rows) or "(улик нет)"
+
+
+# ---------- картотека (граф знаний и рассуждений) ----------
+
+def graph_sync(case_id, plan):
+    """Слой рассуждений дела и привязка объекта расследования. Без вызовов ИИ."""
+    if not plan.get("target_node") and plan.get("target"):
+        hit = ajgraph.find(plan["target"])
+        if hit:
+            plan["target_node"] = hit["id"]
+            db.run("UPDATE aj_cases SET plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), case_id))
+    if plan.get("target_node"):
+        ajgraph._touch(plan["target_node"], case_id)
+    for cpt in plan.get("concepts", []):          # знание из заметок дела (в том числе взятых из книжки) — тоже знание дела
+        if cpt.get("note_id"):
+            nid = int(cpt["note_id"])
+            for r in db.q("SELECT src, dst FROM aj_edges WHERE prov LIKE ? OR prov LIKE ?", (f'%"note": {nid},%', f'%"note": {nid}}}%')):
+                ajgraph._touch(r["src"], case_id)
+                ajgraph._touch(r["dst"], case_id)
+    ajgraph.sync_case(case_id, plan)
+
+
+def graph_extract(case_id, what, text, urls, base_prov=None, by_url=None, quiet=False):
+    """Ева раскладывает новый материал в картотеку. Сбой картотеки дело не останавливает."""
+    verified = {}
+    for u in urls:
+        cu = _clean_url(u)
+        if cu:
+            verified[cu] = u
+    if not (text or "").strip() or not verified:
+        return None
+    try:
+        out, _ = llm(case_id, "eva", ajgraph.extract_task(what, text, verified.values(), ajgraph.known_names(case_id)), web=False, effort="low", max_out=12000)
+    except Stop:
+        raise
+    except Exception as e:  # noqa: BLE001
+        if case_id and not quiet:
+            log(case_id, "system", "graph", f"Картотека не разобрала {what}: {str(e)[:200]}")
+        return None
+    st = ajgraph.ingest(case_id, out, verified, base_prov, by_url=by_url)
+    if case_id and not quiet:
+        log(case_id, "eva", "graph", ajgraph.stat_line(st), {"graph": st})
+    return st
+
+
+def graph_note(case_id, n, quiet=False):
+    facts = json.loads(n["facts"] or "[]")
+    st = graph_extract(case_id, f"заметку «{n['topic']}»", note_text(n, max_facts=40), [f["source_url"] for f in facts if f.get("source_url")],
+                       {"note": n["id"]}, quiet=quiet)
+    db.run("UPDATE aj_notes SET graph_at=? WHERE id=?", (time.time(), n["id"]))
+    return st
+
+
+def graph_evidence(case_id, ids=None, quiet=False):
+    q = "SELECT * FROM aj_evidence WHERE case_id=? AND graph_at IS NULL"
+    rows = db.q(q + (f" AND id IN ({','.join('?' * len(ids))})" if ids else "") + " ORDER BY id LIMIT 30", (case_id, *(ids or [])))
+    if not rows:
+        return None
+    text = "\n".join(f"- [E{e['id']}] {e['claim']} — {e['source_name'] or ''} {e['source_date'] or ''} {e['source_url']}" for e in rows)
+    by_url = {_clean_url(e["source_url"]): {"ev": e["id"]} for e in rows}
+    st = graph_extract(case_id, "улики с поля", text, [e["source_url"] for e in rows], by_url=by_url, quiet=quiet)
+    db.run(f"UPDATE aj_evidence SET graph_at=? WHERE id IN ({','.join('?' * len(rows))})", (time.time(), *[e["id"] for e in rows]))
+    return st
+
+
+def graph_gaps(c, plan):
+    """Компетентностные вопросы онтологии, на которые картотека не отвечает, — в задания для поля."""
+    tgt = ajgraph.target_id(plan)
+    if not tgt or plan.get("gaps_done"):
+        return
+    plan["gaps_done"] = True
+    have = {norm_topic(f["query"]) for f in plan.get("field", [])}
+    added = []
+    for g in [x for x in ajgraph.cq_report(tgt) if not x["ok"]][:2]:
+        q = f"{plan.get('target')} {g['query']}"[:200]
+        if norm_topic(q) not in have:
+            plan.setdefault("field", []).append({"query": q, "why": "Пробел картотеки: " + g["q"], "status": "todo", "gap": True})
+            added.append(g["q"])
+    if added:
+        log(c["id"], "eva", "gate", "Картотека не отвечает на вопросы: " + "; ".join(added) + " Добавляю их в поле.", {"gaps": added})
+
+
+def graph_backfill():
+    """Когда заказов нет: разложить в картотеку заметки и улики, сделанные до её появления."""
+    if not db.get_setting("aj_graph_backfill", True) or db.get_setting("aj_paused", False):
+        return False
+    n = db.one("SELECT * FROM aj_notes WHERE graph_at IS NULL ORDER BY id LIMIT 1")
+    if n:
+        engine_state("working", f"Картотека: разбираю заметку «{n['topic']}»")
+        graph_note(n["case_id"], n, quiet=True)
+        return True
+    row = db.one("SELECT case_id FROM aj_evidence WHERE graph_at IS NULL ORDER BY id LIMIT 1")
+    if row:
+        engine_state("working", "Картотека: разбираю улики прошлых дел")
+        graph_evidence(row["case_id"], quiet=True)
+        c = db.one("SELECT plan FROM aj_cases WHERE id=?", (row["case_id"],))
+        if c:
+            graph_sync(row["case_id"], json.loads(c["plan"] or "{}"))
+        return True
+    return False
 
 
 # ---------- этапы ----------
@@ -341,6 +454,8 @@ def step_brief(c, plan):
 Верни JSON:
 {{"say": "реплика Евы",
  "target": "краткое имя объекта расследования",
+ "target_type": "класс объекта по онтологии: company|asset|facility|vessel|route|region|commodity|market|technology|regulation|event",
+ "aliases": ["другие написания имени объекта"],
  "object": "2–4 предложения: что это за объект, только по найденным источникам",
  "question": "главный вопрос расследования",
  "concepts": [{{"name": "понятие", "why": "зачем оно нужно для расчёта"}}],  // 4–{MAX_CONCEPTS - 2}, от общего к частному
@@ -362,11 +477,15 @@ def step_brief(c, plan):
     if not plan["concepts"] or not plan["models"]:
         raise ValueError("Ева не составила план: нет понятий или моделей")
     db.run("UPDATE aj_cases SET title=? WHERE id=?", (plan["target"][:140], c["id"]))
+    tt = out.get("target_type") if out.get("target_type") in ajgraph.ENT else "company"
+    plan["target_node"] = ajgraph.upsert(tt, plan["target"], c["id"], summary=plan["object"][:800],
+                                         aliases=[str(a) for a in (out.get("aliases") or []) if a][:6])
     log(c["id"], "eva", "say", out.get("say") or "План готов.")
     log(c["id"], "eva", "plan", "Сначала учимся: " + "; ".join(x["name"] for x in plan["concepts"])
         + ". Потом считаем: " + "; ".join(x["name"] for x in plan["models"]) + ". Новости — только после моделей.",
         {"object": plan["object"], "sources": plan["object_sources"]})
     save_plan(c, plan, "study")
+    graph_extract(c["id"], "описание объекта", plan["object"], plan["object_sources"])
 
 
 def step_study(c, plan):
@@ -436,6 +555,7 @@ JSON: {{"say": "реплика Евы", "ok": true, "fix": "что дорабо�
             names.add(norm_topic(nc["name"]))
             log(c["id"], "detective", "say", f"Без «{nc['name']}» дальше не понять — добавляю в план учёбы.")
     save_plan(c, plan)
+    graph_note(c["id"], db.one("SELECT * FROM aj_notes WHERE id=?", (nid,)))
 
 
 def run_code(code):
@@ -453,6 +573,7 @@ def step_model(c, plan):
         if not db.one("SELECT 1 FROM aj_tools WHERE case_id=? AND ok=1", (c["id"],)):
             raise ValueError("Ни одна модель не посчиталась — в поле идти не с чем")
         log(c["id"], "eva", "gate", "Модели посчитаны. Теперь можно читать новости, отчёты и утечки — и сверять их с вашими цифрами.")
+        graph_gaps(c, plan)
         return save_plan(c, plan, "field")
     err = todo.get("error")
     task = f"""Расследование: {plan.get('target')}. Главный вопрос: {plan.get('question')}
@@ -463,13 +584,17 @@ def step_model(c, plan):
 ЗАМЕТКИ РЕДАКЦИИ:
 {case_notes(plan)}
 
+КАРТОТЕКА (граф: кто с кем и как связан, какие числа уже известны):
+{ajgraph.context_text(c['id'], plan, 5000) or '(пока пусто)'}
+
 Ответ — ДВА блока подряд.
 Первый — ```json с описанием модели (без кода):
 {{"say": "реплика Детектива",
  "name": "{todo['name']}",
  "purpose": "что считает и какой вывод проверяет",
  "how": "как работает модель — простыми словами для читателей журнала, 1–3 абзаца",
- "params": [{{"name": "параметр", "value": "значение", "unit": "единицы", "basis": "заметка «…»: факт / или допущение: почему"}}]}}
+ "params": [{{"name": "параметр", "value": "значение", "unit": "единицы", "basis": "заметка «…»: факт / или допущение: почему"}}],
+ "maps": [{{"entity": "сущность картотеки, к которой относится результат", "entity_type": "класс", "metric": "что посчитано", "unit": "единицы", "result_key": "ключ в result, можно через точку"}}]}}
 Второй — ```python с кодом модели: Python 3 без сети и без чтения файлов. В начале словарь params, затем расчёт, в конце print(json.dumps(result, ensure_ascii=False)) — result с ключевыми числами и единицами. Можно построить 1–2 графика matplotlib (подписи по-русски) и сохранить в out/имя.png. Код короткий и ясный, до 150 строк."""
     out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000, want_code=True)
     code = out.get("_code") or ""
@@ -488,6 +613,7 @@ def step_model(c, plan):
     if ok:
         todo.update(status="done", tool_id=tid)
         log(c["id"], "detective", "tool", f"Модель «{todo['name']}» посчитана.", {"tool_id": tid, "result": result[:1500]})
+        graph_calc(c, plan, tid, out.get("maps"), res.get("stdout"))
     elif not err:
         todo["error"] = result
         log(c["id"], "detective", "error", f"Модель «{todo['name']}» упала, разбираюсь.", {"tool_id": tid, "stderr": result[:1500]})
@@ -495,6 +621,25 @@ def step_model(c, plan):
         todo.update(status="failed", tool_id=tid)
         log(c["id"], "eva", "gate", f"Модель «{todo['name']}» не далась со второго раза — отмечаю как неудачу и иду дальше.", {"tool_id": tid})
     save_plan(c, plan)
+
+
+def graph_calc(c, plan, tid, maps, stdout):
+    """Числа модели — в картотеку как «расчёт». Значение берётся из вывода программы, а не из слов агента."""
+    data = ajgraph.last_json(stdout)
+    if not isinstance(data, dict) or not isinstance(maps, list):
+        return
+    graph_sync(c["id"], plan)
+    n = 0
+    for m in maps[:12]:
+        if not isinstance(m, dict) or not m.get("metric"):
+            continue
+        v = ajgraph.deep_get(data, m.get("result_key"))
+        ent = ajgraph.find(m.get("entity") or "") or None
+        eid = ent["id"] if ent else (ajgraph.upsert(m.get("entity_type"), m.get("entity"), c["id"]) if m.get("entity_type") in ajgraph.ENT and m.get("entity") else ajgraph.target_id(plan))
+        if eid and ajgraph.metric(eid, m["metric"], v, m.get("unit"), {"l": "расчёт", "tool": tid, "c": c["id"]}, c["id"]):
+            n += 1
+    if n:
+        log(c["id"], "eva", "graph", f"Картотека: {n} расчётных чисел модели записаны рядом с заявленными — расхождения всплывут на сверке.", {"graph": {"metrics": n}})
 
 
 def step_field(c, plan):
@@ -516,6 +661,7 @@ JSON:
    "date": "дата публикации", "kind": "official|report|media|leak|estimate", "reliability": "high|medium|low"}}]}}"""
     out, urls = llm(c["id"], "journalist", task, web=True, effort="medium")
     n = dropped = 0
+    new_ids = []
     for e in out.get("evidence") or []:
         if not isinstance(e, dict) or not e.get("claim"):
             continue
@@ -523,19 +669,22 @@ JSON:
         if not u or u not in urls:
             dropped += 1
             continue
-        db.run("INSERT INTO aj_evidence(case_id,claim,source_url,source_name,source_date,kind,reliability,created_at) VALUES(?,?,?,?,?,?,?,?)",
-               (c["id"], str(e["claim"])[:1000], e["source_url"], str(e.get("source_name") or "")[:120], str(e.get("date") or "")[:40],
-                str(e.get("kind") or "media")[:16], str(e.get("reliability") or "medium")[:10], time.time()))
+        new_ids.append(db.run("INSERT INTO aj_evidence(case_id,claim,source_url,source_name,source_date,kind,reliability,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                              (c["id"], str(e["claim"])[:1000], e["source_url"], str(e.get("source_name") or "")[:120], str(e.get("date") or "")[:40],
+                               str(e.get("kind") or "media")[:16], str(e.get("reliability") or "medium")[:10], time.time())))
         n += 1
     todo["status"] = "done"
     log(c["id"], "journalist", "say", out.get("say") or f"Иду в поле: {todo['query']}.")
     log(c["id"], "journalist", "evidence", f"«{todo['query']}»: {n} улик со ссылками" + (f", {dropped} без подтверждённой ссылки отброшено" if dropped else "") + ".")
     save_plan(c, plan)
+    if new_ids:
+        graph_evidence(c["id"], new_ids)
 
 
 def step_check(c, plan):
     task = f"""{kind_line(c)} Объект: {plan.get('target')}. Главный вопрос: {plan.get('question')}
-Гипотезы: {'; '.join(plan.get('hypotheses') or [])}
+Гипотезы:
+{chr(10).join(f'H{i}. {h}' for i, h in enumerate(plan.get('hypotheses') or [], 1)) or '(нет)'}
 
 МОДЕЛИ РЕДАКЦИИ:
 {case_tools_text(c['id'])[:12000]}
@@ -543,14 +692,21 @@ def step_check(c, plan):
 УЛИКИ С ПОЛЯ:
 {case_evidence_text(c['id'])[:14000]}
 
+КАРТОТЕКА (граф знаний вокруг объекта; расхождения чисел — обязательно разберите):
+{ajgraph.context_text(c['id'], plan, 7000) or '(пусто)'}
+
 Сверь улики с моделями: что сходится с физикой и арифметикой, что расходится и насколько, что проверить нельзя. Ищи то, чего не видно из пересказов.
+Думай графом: каждая находка опирается на конкретные модели [M…] и улики [E…] и может опровергать другие улики. Ссылайся только на номера из списков выше.
 JSON:
 {{"say": "реплика Детектива",
- "checks": [{{"claim": "что заявлено", "model_says": "что даёт расчёт", "verdict": "сходится|расходится|нельзя проверить", "comment": "почему"}}],
- "findings": [{{"text": "находка «А ты знал?»", "label": "факт|расчёт|версия", "basis": "на чём держится"}}]}}"""
+ "checks": [{{"claim": "что заявлено", "evidence": "E…", "model": "M…", "model_says": "что даёт расчёт", "verdict": "сходится|расходится|нельзя проверить", "comment": "почему"}}],
+ "hypotheses": [{{"id": "H1", "verdict": "подтверждена|опровергнута|не ясно", "by": ["M…", "E…"]}}],
+ "findings": [{{"text": "находка «А ты знал?»", "label": "факт|расчёт|версия", "basis": "на чём держится", "by": ["M…", "E…"], "refutes": ["E…"], "about": ["сущность из картотеки"]}}]}}"""
     out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000)
     plan["checks"] = [x for x in (out.get("checks") or []) if isinstance(x, dict)][:30]
     plan["findings"] = [x for x in (out.get("findings") or []) if isinstance(x, dict)][:20]
+    plan["hyp_verdicts"] = {str(x.get("id")).upper(): {"verdict": str(x.get("verdict") or "")[:40], "by": [str(b) for b in (x.get("by") or [])][:8]}
+                            for x in (out.get("hypotheses") or []) if isinstance(x, dict) and x.get("id")}
     log(c["id"], "detective", "say", out.get("say") or "Сверил.")
     log(c["id"], "detective", "check", f"Сверка: {sum(1 for x in plan['checks'] if x.get('verdict') == 'сходится')} сходится, "
         f"{sum(1 for x in plan['checks'] if x.get('verdict') == 'расходится')} расходится, {len(plan['findings'])} находок.",
@@ -586,6 +742,8 @@ def step_forecast(c, plan):
 {case_evidence_text(c['id'])[:8000]}
 СВЕРКА:
 {json.dumps({'checks': plan.get('checks', []), 'findings': plan.get('findings', [])}, ensure_ascii=False)[:6000]}
+КАРТОТЕКА:
+{ajgraph.context_text(c['id'], plan, 5000) or '(пусто)'}
 
 ВОПРОСЫ ДЛЯ ПРОГНОЗА:
 """ + "\n".join(f"{i + 1}. {q}" for i, q in enumerate(qs))
@@ -620,7 +778,7 @@ JSON:
 {{"say": "реплика Журналиста",
  "forecasts": [{{"question": "вопрос", "answer": "точный ответ одной фразой", "value": число или null, "unit": "единицы",
    "low": число или null, "high": число или null, "probability": 0.0–1.0, "horizon": "к какому сроку", "basis": "на чём держится",
-   "signals": "что увидим, если прогноз верен / неверен"}}]}}"""
+   "signals": "что увидим, если прогноз верен / неверен", "by": ["M…", "E…"], "about": "сущность картотеки, о которой прогноз"}}]}}"""
     out, _ = llm(c["id"], "journalist", task, web=False, effort="medium", max_out=16000)
     n = 0
     for f in out.get("forecasts") or []:
@@ -629,10 +787,11 @@ JSON:
         p = _num(f.get("probability"))
         if p is not None and p > 1:
             p = p / 100
-        db.run("INSERT INTO aj_forecasts(case_id,question,answer,value,unit,low,high,probability,horizon,basis,signals,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        links = {"by": [str(b) for b in (f.get("by") or [])][:8] if isinstance(f.get("by"), list) else [], "about": str(f.get("about") or "")[:120]}
+        db.run("INSERT INTO aj_forecasts(case_id,question,answer,value,unit,low,high,probability,horizon,basis,signals,links,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (c["id"], str(f["question"])[:300], str(f["answer"])[:600], _num(f.get("value")), str(f.get("unit") or "")[:30],
                 _num(f.get("low")), _num(f.get("high")), None if p is None else min(1, max(0, p)), str(f.get("horizon") or "")[:80],
-                str(f.get("basis") or "")[:800], str(f.get("signals") or "")[:800], time.time()))
+                str(f.get("basis") or "")[:800], str(f.get("signals") or "")[:800], json.dumps(links, ensure_ascii=False), time.time()))
         n += 1
     if not n:
         raise ValueError("Журналист не дал ни одного прогноза")
@@ -702,6 +861,9 @@ def step_write(c, plan):
 ПРОГНОЗЫ РЕДАКЦИИ (главное в выпуске):
 {case_forecasts_text(c['id'])[:6000]}
 
+КАРТОТЕКА (связи и расхождения чисел — для разделов «Что говорит физика» и «Где не сходится»):
+{ajgraph.context_text(c['id'], plan, 3500) or '(пусто)'}
+
 Правила текста: каждое утверждение помечено [факт] (со ссылкой), [расчёт] (из нашей модели), [прогноз] (наш прогноз с диапазоном, вероятностью и сроком) или [версия] (гипотеза, так и сказано). Ссылки — только из улик и заметок выше. Люди — только в публичной роли.
 Структура: «С чего мы начали», «Что говорит физика и арифметика», «Что пишут и что утекло», «Где не сходится», «Наш прогноз» — главный раздел: таблица вопрос / прогноз / диапазон / вероятность / срок и объяснение каждого, «Как проверить нас» — сигналы, «Как мы считали», «Источники».
 
@@ -755,6 +917,13 @@ def tick():
     """Один шаг редакции. True — сделан шаг, False — работы нет или нельзя работать."""
     c = next_case()
     if not c:
+        try:
+            if graph_backfill():
+                return True
+        except Stop:
+            pass
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         engine_state("idle", "Ждём заказа")
         return False
     if c["status"] == "queued":
@@ -767,6 +936,10 @@ def tick():
         plan = json.loads(db.one("SELECT plan FROM aj_cases WHERE id=?", (c["id"],))["plan"])
         plan["errors"] = 0
         db.run("UPDATE aj_cases SET plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), c["id"]))
+        try:
+            graph_sync(c["id"], plan)
+        except Exception:  # noqa: BLE001 — картотека не останавливает дело
+            traceback.print_exc()
         return True
     except Stop as e:
         engine_state("stopped", str(e))
@@ -812,6 +985,7 @@ class AjSettings(BaseModel):
     limit_usd: float | None = Field(default=None, ge=0, le=10000)
     model: str | None = Field(default=None, max_length=20)
     paused: bool | None = None
+    graph_backfill: bool | None = None
 
 
 def _case_public(c):
@@ -837,7 +1011,7 @@ def mount(app, current_user, admin_user):
                 "notes": db.one("SELECT COUNT(*) n FROM aj_notes")["n"], "tools": db.one("SELECT COUNT(*) n FROM aj_tools WHERE ok=1")["n"],
                 "budget": {"spent": round(spent_month(), 2), "limit": limit_usd(), "paused": bool(db.get_setting("aj_paused", False)),
                            "model": model_key(), "models": {k: v["label"] for k, v in ai.models().items()}},
-                "engine": st, "admin": u["role"] == "admin", "phases": PHASE_NAMES, "agents": AGENTS}
+                "engine": st, "admin": u["role"] == "admin", "phases": PHASE_NAMES, "agents": AGENTS, "graph": ajgraph.totals()}
 
     @app.get("/api/aj/cases/{cid}")
     def aj_case(cid: int, after: int = 0, u=Depends(current_user)):
@@ -905,6 +1079,7 @@ def mount(app, current_user, admin_user):
     @app.delete("/api/aj/cases/{cid}")
     def aj_case_del(cid: int, u=Depends(current_user)):
         own_or_admin(cid, u)
+        ajgraph.forget_case(cid)
         for t in ("aj_log", "aj_evidence", "aj_tools", "aj_issues", "aj_forecasts"):
             db.run(f"DELETE FROM {t} WHERE case_id=?", (cid,))
         db.run("DELETE FROM aj_cases WHERE id=?", (cid,))
@@ -978,6 +1153,29 @@ def mount(app, current_user, admin_user):
             raise HTTPException(404)
         return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
+    @app.get("/api/aj/graph")
+    def aj_graph(case: int = 0, u=Depends(current_user)):
+        if case:
+            c = db.one("SELECT * FROM aj_cases WHERE id=?", (case,))
+            if not c:
+                raise HTTPException(404, "Дело не найдено")
+            plan = json.loads(c["plan"] or "{}")
+            g = ajgraph.case_graph(case, plan)
+            g["case"] = {"id": c["id"], "title": c["title"], "phase": c["phase"], "status": c["status"]}
+            return g
+        return ajgraph.global_graph()
+
+    @app.get("/api/aj/graph/node/{nid}")
+    def aj_graph_node(nid: int, u=Depends(current_user)):
+        d = ajgraph.node_detail(nid)
+        if not d:
+            raise HTTPException(404, "Узел не найден")
+        return d
+
+    @app.get("/api/aj/ontology")
+    def aj_ontology(u=Depends(current_user)):
+        return ajgraph.ontology()
+
     @app.put("/api/aj/settings")
     def aj_settings(b: AjSettings, u=Depends(admin_user)):
         from . import ai
@@ -987,4 +1185,6 @@ def mount(app, current_user, admin_user):
             db.set_setting("aj_model", b.model)
         if b.paused is not None:
             db.set_setting("aj_paused", b.paused)
+        if b.graph_backfill is not None:
+            db.set_setting("aj_graph_backfill", b.graph_backfill)
         return {"ok": True}
