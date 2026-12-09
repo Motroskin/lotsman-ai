@@ -31,7 +31,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajgraph, ajlearn, ajmedia, ajtrust, db
+from . import ajconflict, ajgraph, ajlearn, ajmedia, ajtrust, db
 
 PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт", "verify": "Источники",
@@ -94,6 +94,7 @@ def init():
     ajmedia.init()
     ajtrust.init()
     ajlearn.init()
+    ajconflict.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -106,6 +107,14 @@ def init():
         for c in db.q("SELECT id, plan FROM aj_cases"):
             try:
                 graph_sync(c["id"], json.loads(c["plan"] or "{}"))
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+    # разово: реестр противоречий для прошлых дел (без вызовов ИИ; разбирать их будет Детектив в новых делах)
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_conflicts_v1','true')")
+    if cur.rowcount == 1:
+        for c in db.q("SELECT id, plan FROM aj_cases"):
+            try:
+                ajconflict.refresh(c["id"], json.loads(c["plan"] or "{}"))
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
     # разово: дела, упавшие на тексте выпуска (исправлено 09.12.2026), продолжают с нового этапа «Прогноз»
@@ -1220,10 +1229,18 @@ def step_verify(c, plan):
     st = ajtrust.case_stats(c["id"])
     plan["trust"] = st
     log(c["id"], "eva", "trust", ajtrust.stats_line(st), {"trust": st})
+    n = ajconflict.refresh(c["id"], plan)
+    if n:
+        top = ajconflict.top(c["id"])
+        log(c["id"], "eva", "conflicts", f"Реестр противоречий: {n} новых. Детектив, разбери верхние по приоритету — без этого сверка не закончится.",
+            {"conflicts": [{"id": r["id"], "kind": ajconflict.KIND_RU[r["kind"]], "subject": r["subject"], "priority": r["priority"]} for r in top]})
     save_plan(c, plan, "check")
 
 
 def step_check(c, plan):
+    conf = ajconflict.top(c["id"])
+    miss = plan.get("conflicts_missed") or []
+    redo = ("ТЫ ПРОПУСТИЛ разбор противоречий " + ", ".join(f"C{x}" for x in miss) + " — разбери их обязательно.") if miss else ""
     task = f"""{kind_line(c)} Объект: {plan.get('target')}. Главный вопрос: {plan.get('question')}
 Гипотезы:
 {chr(10).join(f'H{i}. {h}' for i, h in enumerate(plan.get('hypotheses') or [], 1)) or '(нет)'}
@@ -1243,14 +1260,26 @@ def step_check(c, plan):
 КАРТОТЕКА (граф знаний вокруг объекта; расхождения чисел — обязательно разберите):
 {ajgraph.context_text(c['id'], plan, 7000) or '(пусто)'}
 
+РЕЕСТР ПРОТИВОРЕЧИЙ — верхние по приоритету, разобрать КАЖДОЕ обязательно:
+{ajconflict.text(conf) or '(противоречий нет)'}
+Для каждого [C…]: что верно — А, Б, оба (разные базы, годы, единицы, юрлица) или пока не ясно; почему; на чём держится [E…]/[M…]/[N…]. «Не ясно» — честно, но тогда скажи, что проверить.
+{redo}
 Сверь улики с моделями: что сходится с физикой и арифметикой, что расходится и насколько, что проверить нельзя. Ищи то, чего не видно из пересказов. Если модель вывела то, что уже есть в реальности, — это подтверждение модели, отметь его. Если реальность опровергла вывод — модель неверна, найди почему.
 Думай графом: каждая находка опирается на конкретные модели [M…] и улики [E…] и может опровергать другие улики. Ссылайся только на номера из списков выше.
 JSON:
 {{"say": "реплика Детектива",
  "checks": [{{"claim": "что заявлено", "evidence": "E…", "model": "M…", "model_says": "что даёт расчёт", "verdict": "сходится|расходится|нельзя проверить", "comment": "почему"}}],
  "hypotheses": [{{"id": "H1", "verdict": "подтверждена|опровергнута|не ясно", "by": ["M…", "E…"]}}],
- "findings": [{{"text": "находка «А ты знал?»", "label": "факт|расчёт|версия", "basis": "на чём держится", "by": ["M…", "E…"], "refutes": ["E…"], "about": ["сущность из картотеки"]}}]}}"""
+ "findings": [{{"text": "находка «А ты знал?»", "label": "факт|расчёт|версия", "basis": "на чём держится", "by": ["M…", "E…"], "refutes": ["E…"], "about": ["сущность из картотеки"]}}],
+ "conflicts": [{{"id": "C1", "verdict": "верно А|верно Б|оба верны|не ясно", "resolution": "что верно и почему; что проверить, если не ясно", "by": ["E…", "M…"]}}]}}"""
     out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000)
+    done = ajconflict.resolve(c["id"], out.get("conflicts"))
+    missed = [r["id"] for r in conf if r["id"] not in done]
+    if missed and not plan.get("conflicts_missed"):
+        plan["conflicts_missed"] = missed            # один повтор: разбор противоречий обязателен
+        log(c["id"], "eva", "gate", f"Детектив, ты не разобрал противоречия {', '.join('C' + str(x) for x in missed)}. Сверка не принята — разбери их.")
+        return save_plan(c, plan)
+    plan.pop("conflicts_missed", None)
     plan["checks"] = [x for x in (out.get("checks") or []) if isinstance(x, dict)][:30]
     plan["findings"] = [x for x in (out.get("findings") or []) if isinstance(x, dict)][:20]
     plan["hyp_verdicts"] = {str(x.get("id")).upper(): {"verdict": str(x.get("verdict") or "")[:40], "by": [str(b) for b in (x.get("by") or [])][:8]}
@@ -1259,6 +1288,12 @@ JSON:
     log(c["id"], "detective", "check", f"Сверка: {sum(1 for x in plan['checks'] if x.get('verdict') == 'сходится')} сходится, "
         f"{sum(1 for x in plan['checks'] if x.get('verdict') == 'расходится')} расходится, {len(plan['findings'])} находок.",
         {"checks": plan["checks"], "findings": plan["findings"]})
+    ajconflict.refresh(c["id"], plan)              # расхождения расчёта с уликами — тоже в реестр
+    cs = ajconflict.stats(c["id"])
+    if cs["total"]:
+        log(c["id"], "detective", "conflicts", f"Противоречия: разобрано {cs['resolved']} из {cs['total']}.",
+            {"resolved": [{"id": r["id"], "subject": r["subject"], "verdict": r["verdict"], "resolution": r["resolution"]}
+                          for r in db.q("SELECT * FROM aj_conflicts WHERE case_id=? AND resolved_at IS NOT NULL ORDER BY priority DESC LIMIT 8", (c["id"],))]})
     save_plan(c, plan, "ceo")
 
 
@@ -1542,6 +1577,14 @@ def split_article(text, fallback_title):
     return title[:200], lead[:1200], "\n".join(lines).strip()
 
 
+def conflicts_for_text(case_id):
+    rows = ajconflict.for_case(case_id)[:12]
+    if not rows:
+        return "(противоречий нет)"
+    return "\n".join(f"- [C{r['id']}] {ajconflict.KIND_RU[r['kind']]}: {r['subject']} — А: {r['a'][:200]}; Б: {r['b'][:200]}. "
+                     + (f"Разбор: {r['verdict']} — {r['resolution'][:300]}" if r["resolution"] else "НЕ РАЗОБРАНО") for r in rows)
+
+
 def known_urls(case_id, plan):
     urls = {_clean_url(e["source_url"]): e["source_url"] for e in db.q("SELECT source_url FROM aj_evidence WHERE case_id=?", (case_id,))}
     for cpt in plan.get("concepts", []):
@@ -1587,6 +1630,9 @@ def step_write(c, plan):
 
 ПРОГНОЗЫ РЕДАКЦИИ (главное в выпуске):
 {case_forecasts_text(c['id'])[:6000]}
+
+ПРОТИВОРЕЧИЯ ДЕЛА (разобранные — с ответом Детектива; неразобранные важные обязательно в «Где не сходится»):
+{conflicts_for_text(c['id'])}
 
 КАРТОТЕКА (связи и расхождения чисел — для разделов «Что говорит физика» и «Где не сходится»):
 {ajgraph.context_text(c['id'], plan, 3500) or '(пусто)'}
@@ -1883,6 +1929,7 @@ def mount(app, current_user, admin_user):
                 "forecasts": db.q("SELECT * FROM aj_forecasts WHERE case_id=? ORDER BY id", (cid,)),
                 "norms": db.q("SELECT * FROM aj_norms WHERE case_id=? ORDER BY id", (cid,)),
                 "trust": ajtrust.case_stats(cid),
+                "conflicts": ajconflict.for_case(cid),
                 "engine": db.get_setting("aj_engine") or {}}
 
     def own_or_admin(cid, u):
@@ -1928,6 +1975,7 @@ def mount(app, current_user, admin_user):
     def aj_case_del(cid: int, u=Depends(current_user)):
         own_or_admin(cid, u)
         ajgraph.forget_case(cid)
+        ajconflict.forget_case(cid)
         db.run("DELETE FROM aj_media WHERE case_id=?", (cid,))
         for t in ("aj_log", "aj_evidence", "aj_tools", "aj_issues", "aj_forecasts", "aj_norms"):
             db.run(f"DELETE FROM {t} WHERE case_id=?", (cid,))

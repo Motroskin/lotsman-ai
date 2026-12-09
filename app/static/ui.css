@@ -1054,3 +1054,5 @@ html[data-theme=dark] .vmark .vname{text-shadow:0 0 3px #161617,0 0 6px #161617}
 .aj-lesson-fields .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.aj-lesson-fields label.chk{display:flex;align-items:center;gap:6px}
 @media (max-width:640px){.aj-lesson-fields .row{grid-template-columns:1fr}}
 .aj-lesson-form [hidden]{display:none!important}
+.aj-conf{padding:6px 0;border-bottom:1px solid var(--line);font-size:13.5px}.aj-conf summary{cursor:pointer;list-style:none}
+.aj-conf summary::-webkit-details-marker{display:none}.aj-conf p{margin:6px 0 0;color:var(--ink-2)}.aj-conf-res{color:var(--ink)!important}

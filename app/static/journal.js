@@ -171,7 +171,7 @@ function ajDoing(agent, c, P) {
       eva: "Следит, чтобы у каждой улики была ссылка" },
     verify: { eva: "Открывает каждый источник: назван ли там участник, есть ли числа, следует ли утверждение из текста", detective: "Ждёт: на неподтверждённые улики опираться нельзя",
       journalist: "Ждёт вердикт по своим уликам" },
-    check: { detective: "Сверяет улики с расчётами", journalist: "Готовит вопросы для прогноза", eva: "Ждёт сверку" },
+    check: { detective: "Сверяет улики с расчётами и разбирает реестр противоречий", journalist: "Готовит вопросы для прогноза", eva: "Ждёт сверку" },
     forecast: P.fc_model_done
       ? { journalist: "Делает точные прогнозы: где перевалки, сколько судов, когда", detective: "Отдал прогнозную модель, смотрит за цифрами", eva: "Следит, чтобы у прогноза были диапазон, вероятность и срок" }
       : { detective: "Считает прогнозную модель: Монте-Карло по диапазонам", journalist: "Ждёт расчёт, чтобы поставить прогнозы", eva: "Следит, чтобы входы были из заметок и улик" },
@@ -201,6 +201,19 @@ function ajTrustBlock(data, who) {
     ...bad.slice(0, 8).map(e => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-no" }, AJ_TV[e.trust_verdict]),
       h("span", {}, ajPlain(e.claim).slice(0, 220)), e.trust_note ? h("small", {}, e.trust_note) : null,
       h("a", { href: e.source_url, target: "_blank", rel: "noopener noreferrer" }, "источник"))));
+}
+
+function ajConflictBlock(data, who) {
+  const C = data.conflicts || [];
+  if (!C.length) return null;
+  const done = C.filter(x => x.status === "resolved").length;
+  return h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Противоречия"),
+    h("small", { class: "muted" }, `Разобрано ${done} из ${C.length}. Сверху — самые важные: ближе к объекту, больше разрыв, на них стоит расчёт.`),
+    ...C.slice(0, 10).map(x => h("details", { class: "aj-conf" + (x.status === "resolved" ? " ok" : "") },
+      h("summary", {}, h("span", { class: "aj-rst r-" + (x.status === "resolved" ? "yes" : x.resolution ? "soon" : "no") },
+        x.status === "resolved" ? (x.verdict || "разобрано") : x.resolution ? "не ясно" : "не разобрано"), " ", x.subject),
+      h("p", {}, h("b", {}, "А: "), x.a), h("p", {}, h("b", {}, "Б: "), x.b),
+      x.resolution ? h("p", { class: "aj-conf-res" }, x.resolution) : null)));
 }
 
 function ajTeam(data) {
@@ -338,6 +351,7 @@ async function viewJournalCase(id) {
         ...(P.ceo_check || []).map(x => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + (x.status.startsWith("уже") ? "yes" : x.status.startsWith("готов") ? "soon" : x.status.startsWith("поступ") ? "no" : "unk") }, x.status),
           h("span", {}, x.action), x.found ? h("small", {}, x.found) : null, x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, "источник") : null))) : null,
       ajTrustBlock(data, who),
+      ajConflictBlock(data, who),
       (P.recalc || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Пересчёт на данных"),
         ...P.recalc.map(x => item({ ...x, tool_id: x.new_tool_id }, "m"))) : null,
       P.field ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Поле"), ...P.field.map(x => item(x, "f")),
@@ -361,6 +375,8 @@ async function viewJournalCase(id) {
         h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, "источник")))));
       if (r.data?.failed?.length) extra.push(h("ul", { class: "aj-fix" }, ...r.data.failed.map(e => h("li", {}, "«" + e.claim + "» — ", h("b", {}, AJ_TV[e.verdict] || e.verdict), e.note ? ": " + e.note : "", " ",
         h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, "источник")))));
+      if (r.data?.conflicts?.length) extra.push(h("ul", { class: "aj-fix" }, ...r.data.conflicts.map(x => h("li", {}, `C${x.id} · ${x.kind}: ${x.subject}`))));
+      if (r.data?.resolved?.length) extra.push(h("ul", { class: "aj-find" }, ...r.data.resolved.map(x => h("li", {}, h("b", {}, x.subject + ": "), (x.verdict ? x.verdict + " — " : "") + (x.resolution || "")))));
       if (r.data?.fixes) extra.push(h("ul", { class: "aj-fix" }, ...r.data.fixes.map(f => h("li", {}, f))));
       if (r.data?.findings?.length) extra.push(h("ul", { class: "aj-find" }, ...r.data.findings.map(f => h("li", {}, h("span", { class: "aj-lbl l-" + (AJ_LBL[f.label] || "ver") }, f.label || "версия"), " ", f.text))));
       const prev = feed.lastElementChild;
