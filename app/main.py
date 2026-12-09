@@ -433,6 +433,15 @@ def reg_template_docx(tid: str, u=Depends(cab_user)):
     return md_to_docx(t["title"], t["body"])
 
 
+@app.get("/api/aj/issues/{iid}/docx")
+def aj_issue_docx(iid: int, u=Depends(current_user)):
+    from . import ajprint
+    title, text = ajprint.to_markdown(iid)
+    if title is None:
+        raise HTTPException(404, "Выпуск не найден")
+    return md_to_docx("А ты знал — " + title, text)
+
+
 class DocxIn(BaseModel):
     title: str = Field(default="Записка", max_length=200)
     markdown: str = Field(max_length=300000)

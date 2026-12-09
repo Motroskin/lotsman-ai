@@ -983,3 +983,6 @@ html[data-theme=dark] .ajg-bad h4,html[data-theme=dark] .ajg-badtxt,html[data-th
   .ajg-edgekey{margin-left:8px;flex:none}
   .ajg-find{max-width:none;flex-basis:100%}
 }
+
+.aj-readbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.aj-readbar .aj-date{margin-right:auto}

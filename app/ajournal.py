@@ -331,7 +331,8 @@ def case_evidence_text(case_id):
 def graph_sync(case_id, plan):
     """Слой рассуждений дела и привязка объекта расследования. Без вызовов ИИ."""
     if not plan.get("target_node") and plan.get("target"):
-        hit = ajgraph.find(plan["target"])
+        # «НОВАТЭК — сбыт, рынки и логистика» → «НОВАТЭК»: имя дела часто длиннее имени сущности
+        hit = ajgraph.find(plan["target"]) or ajgraph.find(re.split(r"\s+[—–-]\s+|:|\(", plan["target"])[0])
         if hit:
             plan["target_node"] = hit["id"]
             db.run("UPDATE aj_cases SET plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), case_id))
@@ -595,7 +596,7 @@ def step_model(c, plan):
  "how": "как работает модель — простыми словами для читателей журнала, 1–3 абзаца",
  "params": [{{"name": "параметр", "value": "значение", "unit": "единицы", "basis": "заметка «…»: факт / или допущение: почему"}}],
  "maps": [{{"entity": "сущность картотеки, к которой относится результат", "entity_type": "класс", "metric": "что посчитано", "unit": "единицы", "result_key": "ключ в result, можно через точку"}}]}}
-Второй — ```python с кодом модели: Python 3 без сети и без чтения файлов. В начале словарь params, затем расчёт, в конце print(json.dumps(result, ensure_ascii=False)) — result с ключевыми числами и единицами. Можно построить 1–2 графика matplotlib (подписи по-русски) и сохранить в out/имя.png. Код короткий и ясный, до 150 строк."""
+Второй — ```python с кодом модели: Python 3 без сети и без чтения файлов. В начале словарь params, затем расчёт, в конце print(json.dumps(result, ensure_ascii=False)) — result с ключевыми числами и единицами. Обязательно построй 1–2 графика matplotlib, которые показывают главный вывод модели читателю журнала (подписи осей с единицами, по-русски, белый фон), и сохрани в out/имя.png. Код короткий и ясный, до 150 строк."""
     out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000, want_code=True)
     code = out.get("_code") or ""
     if not code.strip():
@@ -752,7 +753,7 @@ def step_forecast(c, plan):
 
 Построй прогнозную модель: по каждому вопросу посчитай ответ с неопределённостью методом Монте-Карло (не меньше 5000 прогонов). Входные параметры — диапазоны из заметок и улик (явно), допущения — с пометкой. Для количественных вопросов — медиана, P10, P90; для «да/нет» и «где» — вероятности вариантов.
 Ответ — ДВА блока. Первый ```json: {"say": "реплика Детектива", "name": "Прогнозная модель", "purpose": "что прогнозирует", "how": "как работает простыми словами", "params": [{"name": "", "value": "", "unit": "", "basis": ""}]}
-Второй ```python: код без сети и файлов; в конце print(json.dumps(result, ensure_ascii=False)), где result — словарь по вопросам с числами."""
+Второй ```python: код без сети и чтения файлов; в конце print(json.dumps(result, ensure_ascii=False)), где result — словарь по вопросам с числами. Построй 1–2 графика matplotlib для читателей (распределения или диапазоны прогнозов, подписи по-русски с единицами) и сохрани в out/имя.png."""
         out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000, want_code=True)
         code = out.get("_code") or ""
         res, files = run_code(("import json\n" if "import json" not in code else "") + code) if code.strip() else ({"ok": False, "stderr": "нет кода"}, [])
@@ -1094,6 +1095,21 @@ def mount(app, current_user, admin_user):
         i["tools"] = db.q("SELECT id,name,purpose FROM aj_tools WHERE case_id=? AND ok=1 ORDER BY id", (i["case_id"],))
         i["forecasts"] = db.q("SELECT * FROM aj_forecasts WHERE case_id=? ORDER BY id", (i["case_id"],))
         return i
+
+    @app.get("/api/aj/issues/{iid}/read")
+    def aj_issue_read(iid: int, download: int = 0, u=Depends(current_user)):
+        from urllib.parse import quote
+        from fastapi.responses import HTMLResponse
+        from . import ajprint
+        page = ajprint.render(iid, offline=bool(download))
+        if page is None:
+            raise HTTPException(404, "Выпуск не найден")
+        headers = {"Cache-Control": "private, no-store"}
+        if download:
+            i = db.one("SELECT title FROM aj_issues WHERE id=?", (iid,))
+            name = re.sub(r"[^\w .,()-]+", "", "А ты знал — " + i["title"]).strip()[:90]
+            headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(name)}.html"
+        return HTMLResponse(page, headers=headers)
 
     @app.post("/api/aj/forecasts/{fid}")
     def aj_forecast_resolve(fid: int, b: ResolveIn, u=Depends(current_user)):

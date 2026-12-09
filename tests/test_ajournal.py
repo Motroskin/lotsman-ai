@@ -264,3 +264,26 @@ def test_graph_backfill_when_idle(admin, monkeypatch):
             break
     assert db.one("SELECT graph_at FROM aj_notes WHERE id=?", (nid,))["graph_at"]
     assert any("заметку «Старая заметка»" in c["task"] for c in calls)
+
+
+def test_issue_reader_page_and_downloads(users, admin, monkeypatch):
+    from app import ajprint
+    calls = []
+    monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
+    monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"суда": {"p50": 9}}' if "суда" in code else '{"x": 6}'}, []))
+    cid = admin.post("/api/aj/cases", json={"text": "Расследуй компанию Альфа"}).json()["id"]
+    run_all()
+    iid = json.loads(db.one("SELECT plan FROM aj_cases WHERE id=?", (cid,))["plan"])["issue_id"]
+    db.run("UPDATE aj_issues SET body=body || ? WHERE id=?", ("\n\n## Наш прогноз\n\n| A | B |\n|---|---:|\n| [факт] x | 1 |\n\n<script>alert(1)</script> [плохо](javascript:alert(1)) **жирно**", iid))
+    r = users["rail"].get(f"/api/aj/issues/{iid}/read")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    page = r.text
+    assert "<figure>" in page and "Рис. 1." in page and '<span class="lbl l-fact">факт</span>' in page
+    assert "<script>alert" not in page and 'href="javascript' not in page and "<strong>жирно</strong>" in page
+    assert '<td class="r">1</td>' in page and "/static/ajprint.js" in page
+    d = users["rail"].get(f"/api/aj/issues/{iid}/read?download=1")
+    assert "attachment" in d.headers["content-disposition"] and "/static/ajprint.js" not in d.text and "Скачать HTML" not in d.text
+    w = users["rail"].get(f"/api/aj/issues/{iid}/docx")
+    assert w.status_code == 200 and w.content[:2] == b"PK"
+    assert users["rail"].get("/api/aj/issues/99999/read").status_code == 404
+    assert "<h2>Раздел</h2>" in ajprint.md("## Раздел") and "<ol>" in ajprint.md("1. раз\n2. два")
