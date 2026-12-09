@@ -258,14 +258,14 @@ async function chartBase(map) {
   map.attributionControl.addAttribution("Суша: Natural Earth");
   const r = L.canvas({ padding: .5 });
   const grat = [];
-  for (let lat = -60; lat <= 80; lat += 20) grat.push(L.polyline([[lat, -540], [lat, 540]], { renderer: r, color: "#173350", weight: 1, dashArray: "2 6", interactive: false }));
-  for (let lon = -540; lon <= 540; lon += 30) grat.push(L.polyline([[-85, lon], [85, lon]], { renderer: r, color: "#173350", weight: 1, dashArray: "2 6", interactive: false }));
+  for (let lat = -60; lat <= 80; lat += 20) grat.push(L.polyline([[lat, -540], [lat, 540]], { renderer: r, color: "#D9D5CD", weight: 1, dashArray: "2 6", interactive: false }));
+  for (let lon = -540; lon <= 540; lon += 30) grat.push(L.polyline([[-85, lon], [85, lon]], { renderer: r, color: "#D9D5CD", weight: 1, dashArray: "2 6", interactive: false }));
   L.layerGroup(grat).addTo(map);
   try {
     if (!LAND) LAND = await (await fetch("/static/geo/land.json")).json();
     [-360, 0, 360].forEach(dx => L.geoJSON(LAND, { renderer: r, interactive: false,
       coordsToLatLng: c => L.latLng(c[1], c[0] + dx),
-      style: { color: "#2B4F73", weight: .7, fillColor: "#183450", fillOpacity: 1 } }).addTo(map));
+      style: { color: "#CFCAC0", weight: .7, fillColor: "#FBFAF7", fillOpacity: 1 } }).addTo(map));
   } catch (_) {}
 }
 /* Границы стран и подписи: страны, океаны, моря, проливы — появляются по мере приближения */
@@ -276,7 +276,7 @@ async function mapOverlays(map) {
   } catch (_) { return; }
   const r = L.canvas({ padding: .5 });
   [-360, 0, 360].forEach(dx => L.geoJSON(BORDERS, { renderer: r, interactive: false, coordsToLatLng: c => L.latLng(c[1], c[0] + dx),
-    style: { color: "#3A6187", weight: .7, opacity: .8 } }).addTo(map));
+    style: { color: "#BDB7AC", weight: .7, opacity: .8 } }).addTo(map));
   const pane = map.createPane("labels"); pane.style.zIndex = 450; pane.style.pointerEvents = "none";
   const group = L.layerGroup().addTo(map);
   const mk = l => L.marker([l.lat, l.lon], { pane: "labels", interactive: false, keyboard: false,
@@ -305,7 +305,7 @@ async function routesMap(el, center, zoom, animate = true) {
   if (!bgMaps.includes(m)) return m;   // карту уже убрали, пока грузилась подложка
   if (isRail()) {
     ormLayer().addTo(m);
-    try { const d = await railNodes(); if (bgMaps.includes(m)) d.nodes.forEach(n => L.circleMarker([n.lat, n.lon], { radius: 3, color: "#E9A23B", fillOpacity: 1, interactive: false }).addTo(m)); } catch (_) {}
+    try { const d = await railNodes(); if (bgMaps.includes(m)) d.nodes.forEach(n => L.circleMarker([n.lat, n.lon], { radius: 3, color: "#B07D2F", fillOpacity: 1, interactive: false }).addTo(m)); } catch (_) {}
     return m;
   }
   try {
@@ -313,9 +313,9 @@ async function routesMap(el, center, zoom, animate = true) {
     const still = !animate || matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!bgMaps.includes(m)) return m;
     routes.forEach((pts, i) => {
-      const line = L.polyline([], { color: "#E9A23B", weight: 2, opacity: .9, interactive: false }).addTo(m);
-      L.circleMarker(pts[0], { radius: 3, color: "#E9A23B", fillOpacity: 1, interactive: false }).addTo(m);
-      const end = () => bgMaps.includes(m) && L.circleMarker(pts[pts.length - 1], { radius: 3, color: "#E9A23B", fillOpacity: 1, interactive: false }).addTo(m);
+      const line = L.polyline([], { color: "#B07D2F", weight: 2, opacity: .9, interactive: false }).addTo(m);
+      L.circleMarker(pts[0], { radius: 3, color: "#B07D2F", fillOpacity: 1, interactive: false }).addTo(m);
+      const end = () => bgMaps.includes(m) && L.circleMarker(pts[pts.length - 1], { radius: 3, color: "#B07D2F", fillOpacity: 1, interactive: false }).addTo(m);
       if (still) { line.setLatLngs(pts); end(); return; }
       let k = 0; const step = () => { if (!bgMaps.includes(m)) return; k += 2; line.setLatLngs(pts.slice(0, k)); if (k < pts.length) requestAnimationFrame(step); else end(); };
       setTimeout(step, 300 + i * 600);
@@ -545,7 +545,7 @@ async function send() {
 /* ---------- карта ---------- */
 let worldMap = null, aisTimer = null;
 const AVOID = [["suez", "Суэц"], ["panama", "Панама"], ["babalmandab", "Баб-эль-Мандеб"], ["malacca", "Малакка"], ["ormuz", "Ормуз"], ["south_africa", "мыс Доброй Надежды"]];
-const VCOL = { gas: "#E9A23B", cargo: "#7DB8EA" };
+const VCOL = { gas: "#B07D2F", cargo: "#5C5C61" };
 const vkind = t => t >= 80 && t <= 89 ? "gas" : "cargo";
 const vkindLabel = t => t >= 80 && t <= 89 ? "Танкер или газовоз" : "Грузовое судно";
 const SRC_NAME = { digitraffic: "Digitraffic (Финляндия)", barentswatch: "BarentsWatch (Норвегия)", kystverket: "Kystverket (Норвегия)", aisstream: "aisstream.io", vesselfinder: "VesselFinder (платно)" };
@@ -555,8 +555,8 @@ const vfLink = v => `https://www.vesselfinder.com/vessels/details/${v.imo || v.m
 const escH = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function ago(ts) { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? "только что" : m < 60 ? `${m} мин назад` : m < 1440 ? `${Math.floor(m / 60)} ч ${m % 60} мин назад` : fmtWhen(ts); }
 function vIcon(v, sel, mine) {
-  const col = mine ? "#FFD27A" : VCOL[vkind(v.shiptype)], moving = (v.sog || 0) >= 0.8 && v.cog != null && v.cog < 360;
-  const ring = sel ? "stroke:#fff;stroke-width:2" : mine ? "stroke:#fff;stroke-width:1.4" : "stroke:#0A1A2A;stroke-width:1";
+  const col = mine ? "#1D1D1F" : VCOL[vkind(v.shiptype)], moving = (v.sog || 0) >= 0.8 && v.cog != null && v.cog < 360;
+  const ring = sel ? "stroke:#fff;stroke-width:2" : mine ? "stroke:#fff;stroke-width:1.4" : "stroke:#1D1D1F;stroke-width:1";
   const html = moving
     ? `<svg width="14" height="18" viewBox="0 0 14 18" style="transform:rotate(${v.cog}deg)"><path d="M7 1 13 17 7 13 1 17Z" style="fill:${col};${ring}"/></svg>`
     : `<svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="3.6" style="fill:${col};${ring}"/></svg>`;
@@ -572,13 +572,13 @@ let RSN = null;
 async function railNodes() { if (!RSN) RSN = await api("/api/map/rail-sea-nodes"); return RSN; }
 function nodePopup(n) {
   return `<b>${escH(n.name)}</b><br>${escH(n.port)}, ${escH(n.country)}<br>Грузы: ${escH((n.cargo || []).join(", "))}`
-    + (n.note ? `<br><span style="color:#b9cadb">${escH(n.note)}</span>` : "")
+    + (n.note ? `<br><span style="color:var(--on-dark-2)">${escH(n.note)}</span>` : "")
     + `<br><a href="${escH(n.source_url)}" target="_blank" rel="noopener noreferrer">Источник: ${escH(n.source_name || "открытый источник")}</a>`
-    + `<br><span style="color:#8ea7bf">Координаты приблизительные</span>`;
+    + `<br><span style="color:var(--ink-3)">Координаты приблизительные</span>`;
 }
 const NODE_COL = "#C9A0FF";
 function nodeMarker(n) {
-  return L.circleMarker([n.lat, n.lon], { radius: 6, color: NODE_COL, weight: 2, fillColor: "#0A1A2A", fillOpacity: 1 })
+  return L.circleMarker([n.lat, n.lon], { radius: 6, color: NODE_COL, weight: 2, fillColor: "#FFFFFF", fillOpacity: 1 })
     .bindPopup(nodePopup(n), { maxWidth: 320 }).bindTooltip(escH(n.port), { direction: "top", offset: [0, -6] });
 }
 
@@ -623,9 +623,9 @@ async function viewRailMap() {
     onclick: e => { orm.options.style = k; orm.redraw(); [...styleSeg.children].forEach(b => b.classList.toggle("on", b === e.currentTarget)); } }, l)));
   panel.append(h("div", { class: "pbody" },
     h("h4", {}, "Слои"),
-    box(true, "Железные дороги (OpenRailwayMap)", "#E9A23B", on => toggle(orm, on)), styleSeg,
+    box(true, "Железные дороги (OpenRailwayMap)", "#B07D2F", on => toggle(orm, on)), styleSeg,
     box(true, "Перевалки ж/д–море и порты", NODE_COL, on => toggle(nodesLayer, on)),
-    box(false, "Подробная подложка: города, берега", "#7f98b0", on => { toggle(detail, on); if (on) detail.bringToBack(); }),
+    box(false, "Подробная подложка: города, берега", "#8A8A8E", on => { toggle(detail, on); if (on) detail.bringToBack(); }),
     h("h4", {}, "Районы"),
     box(true, "Россия", NODE_COL, on => { F.ru = on; paintNodes(); }),
     box(true, "Крупные порты мира", NODE_COL, on => { F.world = on; paintNodes(); }),
@@ -645,8 +645,8 @@ async function viewMap() {
   mapOverlays(worldMap);
   const [terminals, chokes] = await Promise.all([fetch("/static/geo/terminals.json").then(r => r.json()), fetch("/static/geo/chokepoints.json").then(r => r.json())]);
   const termMarker = t => t.kind === "export"
-    ? L.circleMarker([t.lat, t.lon], { radius: 6, color: "#E9A23B", weight: 2, fillColor: "#E9A23B", fillOpacity: .85 }).bindPopup(`<b>${escH(t.name)}</b><br>${escH(t.country)} — экспорт СПГ<br><span style="color:#8ea7bf">Координаты ориентировочные</span>`)
-    : L.circleMarker([t.lat, t.lon], { radius: 5, color: "#7FB3E0", weight: 2, fillColor: "#0A1A2A", fillOpacity: 1 }).bindPopup(`<b>${escH(t.name)}</b><br>${escH(t.country)} — приём / регазификация<br><span style="color:#8ea7bf">Координаты ориентировочные</span>`);
+    ? L.circleMarker([t.lat, t.lon], { radius: 6, color: "#B07D2F", weight: 2, fillColor: "#B07D2F", fillOpacity: .85 }).bindPopup(`<b>${escH(t.name)}</b><br>${escH(t.country)} — экспорт СПГ<br><span style="color:var(--ink-3)">Координаты ориентировочные</span>`)
+    : L.circleMarker([t.lat, t.lon], { radius: 5, color: "#A87C3F", weight: 2, fillColor: "#FFFFFF", fillOpacity: 1 }).bindPopup(`<b>${escH(t.name)}</b><br>${escH(t.country)} — приём / регазификация<br><span style="color:var(--ink-3)">Координаты ориентировочные</span>`);
   const tmarks = new Map(terminals.map(t => [t.name, termMarker(t)]));
   const iceDay = d => { const x = new Date(Date.now() - d * 86400000); return x.toISOString().slice(0, 10); };
   const ice = L.tileLayer("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GHRSST_L4_MUR_Sea_Ice_Concentration/default/{time}/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png",
@@ -699,8 +699,8 @@ async function viewMap() {
     let d; try { d = await api("/api/ais/" + mmsi); } catch (e) { card.replaceChildren(h("p", { class: "err" }, e.message)); return; }
     const v = d.vessel, tr = d.track.map(p => [p.lat, p.lon]);
     if (tr.length > 1) {
-      L.polyline(tr, { color: "#E9A23B", weight: 2, opacity: .9, dashArray: "4 4", interactive: false }).addTo(trackLayer);
-      d.track.forEach(p => L.circleMarker([p.lat, p.lon], { radius: 2, color: "#E9A23B", weight: 0, fillOpacity: .9 }).bindTooltip(`${fmtWhen(p.ts)}, ${nf(p.sog, 1)} уз`).addTo(trackLayer));
+      L.polyline(tr, { color: "#B07D2F", weight: 2, opacity: .9, dashArray: "4 4", interactive: false }).addTo(trackLayer);
+      d.track.forEach(p => L.circleMarker([p.lat, p.lon], { radius: 2, color: "#B07D2F", weight: 0, fillOpacity: .9 }).bindTooltip(`${fmtWhen(p.ts)}, ${nf(p.sog, 1)} уз`).addTo(trackLayer));
     }
     let nm = 0; for (let i = 1; i < tr.length; i++) nm += hav(tr[i - 1], tr[i]);
     const row = (k, val) => val == null || val === "" ? null : h("div", {}, h("small", {}, k), h("b", {}, val));
@@ -740,7 +740,7 @@ async function viewMap() {
     sres.replaceChildren(...vs.map(v => h("button", { onclick: () => { sres.hidden = true; worldMap.flyTo([v.lat, v.lon], Math.max(worldMap.getZoom(), 7)); openVessel(v.mmsi); } },
       h("span", { class: "sw", style: `background:${VCOL[vkind(v.shiptype)]}` }), h("span", {}, v.name || "MMSI " + v.mmsi, h("small", {}, `${vkindLabel(v.shiptype)} · ${nf(v.sog, 1)} уз${v.dest ? " · " + v.dest : ""}`)))),
       ...ts.map(t => h("button", { onclick: () => { sres.hidden = true; worldMap.flyTo([t.lat, t.lon], 7); tmarks.get(t.name).openPopup(); } },
-        h("span", { class: "sw", style: `background:${t.kind === "export" ? "#E9A23B" : "#7FB3E0"}` }), h("span", {}, t.name, h("small", {}, `${t.country} · ${t.kind === "export" ? "экспорт СПГ" : "приём СПГ"}`)))),
+        h("span", { class: "sw", style: `background:${t.kind === "export" ? "#B07D2F" : "#8A8A8E"}` }), h("span", {}, t.name, h("small", {}, `${t.country} · ${t.kind === "export" ? "экспорт СПГ" : "приём СПГ"}`)))),
       ...(vs.length + ts.length ? [] : [h("p", { class: "note" }, "На нашей карте не нашлось: живые суда видны в Балтике и у Норвегии.")]),
       h("div", { class: "sext" },
         /^\d{9}$/.test(q) || /^\d{7}$/.test(q) ? h("button", { onclick: () => { sres.hidden = true; addToFleet(q.length === 9 ? { mmsi: +q } : { imo: +q }); } }, `Отслеживать ${q.length === 9 ? "MMSI" : "IMO"} ${q}`) : null,
@@ -762,8 +762,8 @@ async function viewMap() {
     ...[1, 2, 3, 4, 5, 6, 7].map(d => h("option", { value: iceDay(d) }, new Date(Date.now() - d * 86400000).toLocaleDateString("ru-RU", { day: "numeric", month: "long", weekday: "short" }))));
   const railBox = h("div", { class: "icebox", hidden: true }, h("p", { class: "note", style: "margin:0" }, "Только для просмотра. Пути — OpenRailwayMap, узлы перевалки ж/д–море — по открытым источникам: ссылка в карточке узла. Расчёты по железной дороге — в кабинете «Ж/д»."));
   const iceBox = h("div", { class: "icebox", hidden: true }, iceSel, h("p", { class: "note", style: "margin:6px 0 0" }, "Концентрация морского льда по спутниковым данным NASA (GHRSST MUR), суточный снимок. Чем ярче цвет, тем плотнее лёд. Это наблюдение, не прогноз."));
-  const tabLayers = h("div", {}, h("h4", {}, "Слои"), chk("ais", "Суда AIS", "#7DB8EA", true), chk("export", "Экспорт СПГ", "#E9A23B", true), chk("import", "Приём СПГ", "#7FB3E0", true),
-    chk("chokes", "Узкие места", "#C8473D", true), chk("ice", "Ледовая обстановка", "#cfe8f3", false), iceBox, chk("detail", "Подробная подложка: порты, берега", "#7f98b0", false),
+  const tabLayers = h("div", {}, h("h4", {}, "Слои"), chk("ais", "Суда AIS", "#5C5C61", true), chk("export", "Экспорт СПГ", "#B07D2F", true), chk("import", "Приём СПГ", "#8A8A8E", true),
+    chk("chokes", "Узкие места", "#C8473D", true), chk("ice", "Ледовая обстановка", "#cfe8f3", false), iceBox, chk("detail", "Подробная подложка: порты, берега", "#8A8A8E", false),
     chk("rail", "Ж/д пути и перевалки ж/д–море", NODE_COL, false), railBox);
   const sources = h("div", { class: "srcs" });
   function paintSources() {
@@ -771,7 +771,7 @@ async function viewMap() {
     const keys = ["digitraffic", "barentswatch", ...Object.keys(s).filter(k => !["digitraffic", "barentswatch", "kystverket"].includes(k))];
     sources.replaceChildren(...keys.map(k => { const st = s[k], n = V.filter(v => v.src === k).length;
       return h("label", { class: "check" }, h("input", { type: "checkbox", checked: F.src[k] !== false, disabled: !st, onchange: e => { F.src[k] = e.target.checked; paintVessels(); } }),
-        h("span", { class: "sw", style: `background:${!st ? "#4A5D70" : st.ok ? "#2A9165" : "#C8473D"}` }),
+        h("span", { class: "sw", style: `background:${!st ? "#8A8A8E" : st.ok ? "#2A9165" : "#C8473D"}` }),
         h("span", {}, SRC_REGION[k] || SRC_NAME[k] || k, h("small", { class: "srcn" }, !st ? (k === "barentswatch" ? "не подключено — нужен бесплатный ключ" : "не подключено") : `${SRC_NAME[k] || k} · ${st.ok ? nf(n) + " судов" : "нет связи"}`))); }));
   }
   const kindChk = (k, label) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: F[k], onchange: e => { F[k] = e.target.checked; paintVessels(); } }),
@@ -809,8 +809,8 @@ async function viewMap() {
       const r = await api("/api/route", { method: "POST", body: { origin: pts.from, dest: pts.to, speed: +speed.value || 15,
         avoid: avoidBoxes.map(b => b.firstChild).filter(i => i.checked).map(i => i.value) } });
       routeLayer.clearLayers();
-      const line = L.polyline(r.coords.map(([lon, lat]) => [lat, lon]), { color: "#E9A23B", weight: 3 }).addTo(routeLayer);
-      [pts.from, pts.to].forEach(p => L.circleMarker([p[1], p[0]], { radius: 6, color: "#fff", weight: 2, fillColor: "#E9A23B", fillOpacity: 1 }).addTo(routeLayer));
+      const line = L.polyline(r.coords.map(([lon, lat]) => [lat, lon]), { color: "#B07D2F", weight: 3 }).addTo(routeLayer);
+      [pts.from, pts.to].forEach(p => L.circleMarker([p[1], p[0]], { radius: 6, color: "#fff", weight: 2, fillColor: "#B07D2F", fillOpacity: 1 }).addTo(routeLayer));
       worldMap.fitBounds(line.getBounds(), { padding: [40, 40] });
       const ask = `Маршрут ${from.value} → ${to.value}: ${nf(r.nm)} морских миль, ${nf(r.days, 1)} сут в пути при ${r.speed} уз. Оцени рейс: круговой рейс, судосутки, риски и узкие места на маршруте.`;
       result.replaceChildren(h("div", { class: "result" }, h("div", { class: "big" }, nf(r.nm) + " миль"),

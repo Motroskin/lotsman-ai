@@ -42,7 +42,7 @@ function applyTheme() {
   const dark = p === "dark" || (p === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   const m = document.querySelector('meta[name="theme-color"]');
-  if (m) m.content = dark ? "#07121D" : "#0A1A2A";
+  if (m) m.content = dark ? "#121213" : "#F7F6F2";
 }
 function setTheme(p) { try { localStorage.setItem(THEME_KEY, p); } catch (_) {} applyTheme(); paintSide(); }
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", applyTheme);
