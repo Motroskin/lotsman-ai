@@ -48,3 +48,13 @@ def users(admin):
     r = out["bothuser"].put("/api/me/cabinets", json={"rail": True})
     assert r.status_code == 200 and r.json()["cabinets"] == ["sea", "rail"], r.text
     return {"sea": out["seauser"], "rail": out["railuser"], "both": out["bothuser"]}
+
+
+@pytest.fixture(autouse=True)
+def _no_commons(monkeypatch):
+    """Тесты не ходят в Wikimedia Commons: поиск фотографий подменён (в отдельных тестах — своими данными)."""
+    from app import ajmedia
+
+    def offline(*a, **k):
+        raise OSError("сеть в тестах отключена")
+    monkeypatch.setattr(ajmedia, "_get", offline)

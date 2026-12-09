@@ -53,12 +53,16 @@ def md(text):
         st = ln.strip()
         if st.startswith("```"):
             flush()
+            lang = st[3:].strip().lower()
             j = i + 1
             buf = []
             while j < len(lines) and not lines[j].strip().startswith("```"):
                 buf.append(lines[j])
                 j += 1
-            out.append("<pre>" + E("\n".join(buf)) + "</pre>")
+            if lang in ("chart", "scheme"):
+                out.append(data_figure(lang, "\n".join(buf)))      # неразобранный график молча пропускаем
+            else:
+                out.append("<pre>" + E("\n".join(buf)) + "</pre>")
             i = j + 1
             continue
         if st.startswith("|") and i + 1 < len(lines) and re.match(r"^\|?\s*:?-{2,}", lines[i + 1].strip()):
@@ -355,7 +359,20 @@ svg rect.l-fact{fill:var(--fact)}svg rect.l-calc{fill:var(--calc)}svg rect.l-fc{
 .src{font:14px/1.55 system-ui,sans-serif;color:var(--ink2);word-break:break-word}
 .src li{margin-bottom:4px}
 .colophon{max-width:700px;margin:50px auto 0;padding-top:16px;border-top:3px double var(--ink);font:13px/1.6 system-ui,sans-serif;color:var(--ink3)}
-@media (max-width:980px){.tbl,figure{margin-left:0;margin-right:0}}
+figure.photo{background:none;padding:0;margin:40px -100px}
+figure.photo img{width:100%;border-radius:10px;display:block}
+figure.photo figcaption{padding:10px 2px 0}
+figure.photo.hero{max-width:1040px;margin:0 auto 40px}
+.credit{display:block;color:var(--ink3);font-size:12.5px;margin-top:3px}
+.credit a{color:var(--ink3)}
+.fig-h{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:0 0 12px;font:14px system-ui,sans-serif}
+.fig-h b{font-size:15.5px;color:var(--ink)}
+.fig-h span{color:var(--ink3);font-size:13px}
+figure.data{background:#fff;box-shadow:0 0 0 1px var(--line)}
+.tbl table{background:#fff}
+.tbl tbody tr:nth-child(even){background:#FAF9F6}
+.tbl thead th{position:sticky;top:0;background:#fff}
+@media (max-width:980px){.tbl,figure,figure.photo{margin-left:0;margin-right:0}}
 @media (max-width:640px){body{font-size:17px}main{padding:24px 16px 60px}h1{font-size:32px}.lead{font-size:18.5px}
   article h2{font-size:24px}figure{padding:14px 12px;margin:26px -8px}.tools{position:static}.tools .in{padding:8px 16px;gap:6px}.tools b{display:none}
   .tools a,.tools button{padding:5px 9px;font-size:13px}.mast span:first-child{font-size:21px}.mast{flex-wrap:wrap;gap:4px}}
@@ -376,12 +393,9 @@ def render(iid, offline=False):
     body_html = md(i["body"])
     secs = split_sections(body_html)
     figs = {"forecast": [], "physics": [], "start": [], "method": []}
-    n = 0
 
     def figure(svg, cap):
-        nonlocal n
-        n += 1
-        return f'<figure>{svg}<figcaption><b>Рис. {n}.</b> {cap}</figcaption></figure>'
+        return f'<figure>{svg}<figcaption><b>Рис. @@FIG@@.</b> {cap}</figcaption></figure>'
 
     # порядок нумерации — порядок появления в тексте
     plan_fig = []
@@ -424,6 +438,34 @@ def render(iid, offline=False):
                     placed.add(k)
     rest = [figure(svg, cap) for k, (where, svg, cap) in enumerate(plan_fig) if k not in placed]
     article = "".join(parts) + "".join(rest)
+    # фотографии со свободной лицензией: первая — на обложку, остальные — в свои разделы
+    from . import ajmedia
+    media = []
+    for m in ajmedia.issue_media(iid):
+        p = ajmedia.path(m)
+        if p:
+            media.append((m, "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()))
+    def photo(m, src, hero=False):
+        lic = f'<a href="{E(m["license_url"])}">{E(m["license"])}</a>' if re.match(r"https?://", m["license_url"] or "") else E(m["license"])
+        page = f'<a href="{E(m["page_url"])}">Wikimedia Commons</a>' if re.match(r"https?://", m["page_url"] or "") else "Wikimedia Commons"
+        return (f'<figure class="photo{" hero" if hero else ""}"><img src="{src}" alt="{E(m["caption"] or m["title"])}" loading="lazy">'
+                f'<figcaption>{E(m["caption"] or m["title"])} <span class="credit">Фото: {E(m["author"])}, {lic}, {page}</span></figcaption></figure>')
+    hero = photo(*media[0], hero=True) if media else ""
+    for m, src in media[1:]:
+        key = re.escape(E(m["section"] or ""))
+        mm = re.search(r"<h2>[^<]*" + key + r"[^<]*</h2>", article) if m["section"] else None
+        if mm:
+            article = article[:mm.end()] + photo(m, src) + article[mm.end():]
+        else:
+            parts2 = article.split("<h2>")
+            mid = max(1, len(parts2) // 2)
+            article = "<h2>".join(parts2[:mid]) + photo(m, src) + ("<h2>" + "<h2>".join(parts2[mid:]) if len(parts2) > mid else "")
+    k = 0
+    def num(_m):
+        nonlocal k
+        k += 1
+        return str(k)
+    article = re.sub(r"@@FIG@@", num, article)
     src_html = ("<h2>Все источники дела</h2><ol class=\"src\">" + "".join(f'<li><a href="{E(u)}">{E(u)}</a></li>' for u in sources if re.match(r"https?://", u)) + "</ol>") if sources else ""
     title = E(i["title"])
     links = "" if offline else (f'<a href="/#/journal">← Журнал</a><a href="/api/aj/issues/{iid}/read?download=1">Скачать HTML</a>'
@@ -443,6 +485,7 @@ def render(iid, offline=False):
 <p class="legendline"><span class="lbl l-fact">факт</span> со ссылкой на источник · <span class="lbl l-calc">расчёт</span> по модели редакции ·
 <span class="lbl l-fc">прогноз</span> с диапазоном и сроком · <span class="lbl l-ver">версия</span> — гипотеза редакции</p>
 </header>
+{hero}
 <article>
 {article}
 {src_html}
@@ -469,3 +512,184 @@ def to_markdown(iid):
     if src:
         s += "\n\n## Все источники дела\n\n" + "\n".join(f"- {u}" for u in src)
     return i["title"], s
+
+
+# ---------- графики и схемы из текста выпуска: ```chart {…}``` и ```scheme {…}``` ----------
+
+PAL = ["#1D1D1F", "#A87C3F", "#6E7F57", "#9A5B4B", "#6F6A8E"]
+
+
+def _n(v):
+    try:
+        return float(str(v).replace(",", ".").replace(" ", "").replace(" ", "").replace(" ", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _nice_max(v):
+    if v <= 0:
+        return 1
+    e = 10 ** math.floor(math.log10(v))
+    for m in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10):
+        if v <= m * e:
+            return m * e
+    return 10 * e
+
+
+def chart_svg(spec):
+    """Аккуратный график по данным выпуска: bar (горизонтальные полосы), column (столбцы), line (линии)."""
+    kind = spec.get("type") if spec.get("type") in ("bar", "column", "line") else "column"
+    labels = [str(x)[:40] for x in (spec.get("labels") or [])][:24]
+    series = [{"name": str(s.get("name") or "")[:40], "values": [_n(v) for v in (s.get("values") or [])][:len(labels)]}
+              for s in (spec.get("series") or []) if isinstance(s, dict)][:5]
+    series = [s for s in series if any(v is not None for v in s["values"])]
+    if not labels or not series:
+        return ""
+    vals = [v for s in series for v in s["values"] if v is not None]
+    lo = min(0.0, min(vals))
+    hi = _nice_max(max(vals) if max(vals) > 0 else 1)
+    unit = E(str(spec.get("unit") or "")[:30])
+    legend = "" if len(series) < 2 else "".join(
+        f'<span class="lg"><i style="background:{PAL[k % 5]}"></i>{E(s["name"])}</span>' for k, s in enumerate(series))
+    W = 720
+    g = []
+    if kind == "bar":
+        rowh = 26 * len(series) + 14
+        H = 24 + rowh * len(labels)
+        x0, x1 = 230, 660
+        X = lambda v: x0 + (x1 - x0) * (v - lo) / (hi - lo)  # noqa: E731
+        g.append(f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{E(str(spec.get("title") or "График"))}">')
+        for t in range(5):
+            v = lo + (hi - lo) * t / 4
+            g.append(f'<line x1="{X(v):.1f}" y1="14" x2="{X(v):.1f}" y2="{H}" class="grid"/><text x="{X(v):.1f}" y="10" class="ax" text-anchor="middle">{_fmt(v)}</text>')
+        for i, lab in enumerate(labels):
+            y = 22 + i * rowh
+            for j, ln in enumerate(_wrap(lab, 30)[:2]):
+                g.append(f'<text x="0" y="{y + 16 + j * 15}" class="q">{E(ln)}</text>')
+            for k, s in enumerate(series):
+                v = s["values"][i] if i < len(s["values"]) else None
+                if v is None:
+                    continue
+                yy = y + 4 + k * 26
+                g.append(f'<rect x="{min(X(0), X(v)):.1f}" y="{yy}" width="{abs(X(v) - X(0)):.1f}" height="18" rx="3" fill="{PAL[k % 5]}"/>')
+                g.append(f'<text x="{max(X(0), X(v)) + 6:.1f}" y="{yy + 13}" class="val">{_fmt(v)}</text>')
+        g.append("</svg>")
+    else:
+        H = 300
+        x0, x1, y0, y1 = 56, 700, 20, 240
+        Y = lambda v: y1 - (y1 - y0) * (v - lo) / (hi - lo)  # noqa: E731
+        g.append(f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{E(str(spec.get("title") or "График"))}">')
+        for t in range(5):
+            v = lo + (hi - lo) * t / 4
+            g.append(f'<line x1="{x0}" y1="{Y(v):.1f}" x2="{x1}" y2="{Y(v):.1f}" class="grid"/><text x="{x0 - 8}" y="{Y(v) + 4:.1f}" class="ax" text-anchor="end">{_fmt(v)}</text>')
+        step = (x1 - x0) / len(labels)
+        every = max(1, math.ceil(len(labels) / 12))
+        for i, lab in enumerate(labels):
+            if i % every == 0:
+                cx = x0 + step * (i + .5)
+                for j, ln in enumerate(_wrap(lab, 14)[:2]):
+                    g.append(f'<text x="{cx:.1f}" y="{y1 + 18 + j * 14}" class="ax" text-anchor="middle">{E(ln)}</text>')
+        if kind == "column":
+            bw = min(46, step * .72 / len(series))
+            for i in range(len(labels)):
+                for k, s in enumerate(series):
+                    v = s["values"][i] if i < len(s["values"]) else None
+                    if v is None:
+                        continue
+                    x = x0 + step * (i + .5) - bw * len(series) / 2 + k * bw
+                    g.append(f'<rect x="{x:.1f}" y="{min(Y(v), Y(0)):.1f}" width="{bw - 2:.1f}" height="{abs(Y(0) - Y(v)):.1f}" rx="3" fill="{PAL[k % 5]}"/>')
+                    if len(labels) * len(series) <= 16:
+                        g.append(f'<text x="{x + (bw - 2) / 2:.1f}" y="{min(Y(v), Y(0)) - 5:.1f}" class="val" text-anchor="middle">{_fmt(v)}</text>')
+        else:
+            for k, s in enumerate(series):
+                pts = [(x0 + step * (i + .5), Y(v)) for i, v in enumerate(s["values"]) if v is not None]
+                if len(pts) > 1:
+                    g.append(f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="none" stroke="{PAL[k % 5]}" stroke-width="2.5" stroke-linejoin="round"/>')
+                for x, y in pts:
+                    g.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="{PAL[k % 5]}"/>')
+                if pts:
+                    last = [v for v in s["values"] if v is not None][-1]
+                    g.append(f'<text x="{pts[-1][0] + 6:.1f}" y="{pts[-1][1] - 6:.1f}" class="val">{_fmt(last)}</text>')
+        g.append(f'<line x1="{x0}" y1="{Y(0):.1f}" x2="{x1}" y2="{Y(0):.1f}" class="axis"/>')
+        g.append("</svg>")
+    head = f'<div class="fig-h"><b>{E(str(spec.get("title") or ""))}</b>{f"<span>{unit}</span>" if unit else ""}</div>'
+    return head + "".join(g) + (f'<div class="legend">{legend}</div>' if legend else "")
+
+
+def scheme_svg(spec):
+    """Схема цепочки: узлы слоями слева направо; закрытые для участника варианты — пунктиром и красным."""
+    nodes = [n for n in (spec.get("nodes") or []) if isinstance(n, dict) and n.get("id")][:16]
+    ids = {str(n["id"]) for n in nodes}
+    edges = [e for e in (spec.get("edges") or []) if isinstance(e, dict) and str(e.get("from")) in ids and str(e.get("to")) in ids][:30]
+    if len(nodes) < 2:
+        return ""
+    layer = {str(n["id"]): 0 for n in nodes}
+    for _ in range(len(nodes)):
+        for e in edges:
+            a, b = str(e["from"]), str(e["to"])
+            if layer[b] < layer[a] + 1 <= len(nodes):
+                layer[b] = layer[a] + 1
+    cols = {}
+    for n in nodes:
+        cols.setdefault(layer[str(n["id"])], []).append(n)
+    ncol = max(cols) + 1
+    bw, bh, gx, gy = 168, 58, (720 - 168) / max(1, ncol - 1) if ncol > 1 else 0, 84
+    rows = max(len(v) for v in cols.values())
+    H = 30 + rows * gy
+    pos = {}
+    for L, ns in cols.items():
+        top = (H - len(ns) * gy) / 2 + (gy - bh) / 2
+        for i, n in enumerate(ns):
+            x = L * gx if ncol > 1 else (720 - bw) / 2
+            pos[str(n["id"])] = (x, top + i * gy)
+    g = [f'<svg viewBox="0 0 720 {H:.0f}" role="img" aria-label="{E(str(spec.get("title") or "Схема"))}">',
+         '<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8A8A8E"/></marker>'
+         '<marker id="arx" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#C2412F"/></marker></defs>']
+    kinds = {str(n["id"]): str(n.get("kind") or "") for n in nodes}
+    for e in edges:
+        (ax, ay), (bx, by) = pos[str(e["from"])], pos[str(e["to"])]
+        x1, y1, x2, y2 = ax + bw, ay + bh / 2, bx, by + bh / 2
+        if bx <= ax:
+            x1, x2 = ax + bw / 2, bx + bw / 2
+            y1, y2 = ay + bh, by
+        closed = str(e.get("kind") or "") == "closed" or kinds[str(e["to"])] == "closed"
+        mx = (x1 + x2) / 2
+        g.append(f'<path d="M{x1:.1f} {y1:.1f} C{mx:.1f} {y1:.1f} {mx:.1f} {y2:.1f} {x2 - 2:.1f} {y2:.1f}" fill="none" stroke="{"#C2412F" if closed else "#8A8A8E"}" '
+                 f'stroke-width="1.6" {"stroke-dasharray=\"5 4\"" if closed else ""} marker-end="url(#{"arx" if closed else "ar"})"/>')
+        if e.get("label"):
+            lx, ly = mx, (y1 + y2) / 2 - 5
+            g.append(f'<text x="{lx:.1f}" y="{ly:.1f}" class="rel" text-anchor="middle" paint-order="stroke" stroke="#FFFFFF" stroke-width="5">{E(str(e["label"])[:34])}</text>')
+    for n in nodes:
+        x, y = pos[str(n["id"])]
+        k = kinds[str(n["id"])]
+        fill, stroke, dash = ("#1D1D1F", "#1D1D1F", "") if k == "main" else ("#FFFFFF", "#C2412F", ' stroke-dasharray="5 4"') if k == "closed" else ("#FFFFFF", "#CFCAC0", "")
+        tc = "#FFFFFF" if k == "main" else "#1D1D1F"
+        g.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw}" height="{bh}" rx="12" fill="{fill}" stroke="{stroke}" stroke-width="1.4"{dash}/>')
+        lab = _wrap(str(n.get("label") or n["id"]), 22)[:2]
+        note = str(n.get("note") or "")[:34]
+        base = y + (bh / 2 - (len(lab) - 1) * 7 - (6 if note else 0))
+        for j, ln in enumerate(lab):
+            g.append(f'<text x="{x + bw / 2:.1f}" y="{base + j * 15 + 4:.1f}" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:{tc}">{E(ln)}</text>')
+        if note:
+            g.append(f'<text x="{x + bw / 2:.1f}" y="{base + len(lab) * 15 + 6:.1f}" text-anchor="middle" style="font-size:11px;fill:{"#D9D5CD" if k == "main" else "#8A8A8E"}">{E(note)}</text>')
+    g.append("</svg>")
+    head = f'<div class="fig-h"><b>{E(str(spec.get("title") or ""))}</b></div>'
+    leg = ('<div class="legend"><span class="lg"><i style="background:#1D1D1F"></i>объект расследования</span>'
+           '<span class="lg"><i style="background:#fff;box-shadow:inset 0 0 0 1.5px #C2412F"></i>закрыто для участника</span></div>') if any(k == "closed" for k in kinds.values()) else ""
+    return head + "".join(g) + leg
+
+
+def data_figure(lang, body):
+    try:
+        spec = json.loads(body)
+    except ValueError:
+        return ""
+    if not isinstance(spec, dict):
+        return ""
+    svg = chart_svg(spec) if lang == "chart" else scheme_svg(spec)
+    if not svg:
+        return ""
+    cap = E(str(spec.get("caption") or spec.get("note") or ""))
+    src = str(spec.get("source") or "")
+    src_html = inline(src) if src else ""
+    return f'<figure class="data">{svg}<figcaption><b>Рис. @@FIG@@.</b> {cap}{(" Источник: " + src_html) if src_html else ""}</figcaption></figure>'

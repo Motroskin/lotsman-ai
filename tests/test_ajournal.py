@@ -72,6 +72,9 @@ def fake_factory(calls):
                     "actions": [{"what": "Зафрахтовать обычные газовозы", "when": "2027", "signal": "фрахт"}]}, {}
         if "поставив себя на место генерального директора" in task:
             return {"say": "Смотрю.", "checks": [{"n": 1, "status": "уже делает", "found": "фрахтует суда", "source_url": NEWS, "source_name": "Новости"}]}, {ajournal._clean_url(NEWS): "Новости"}
+        if "арт-редактор" in task:
+            return {"say": "Подбираю фото.", "photos": [{"query": "LNG carrier", "section": "Наш прогноз", "caption": "Газовоз ледового класса"},
+                                                        {"query": "Port", "section": "", "caption": "Порт"}]}, {}
         if "Пересмотри вопросы для прогноза" in task:
             return {"say": "Уточняю.", "questions": ["Сколько судов понадобится в 2027 году", "Будут ли перевалки в 2027 году"]}, {}
         if "критик прогнозной модели" in task:
@@ -353,3 +356,52 @@ def test_issue_reader_page_and_downloads(users, admin, monkeypatch):
     assert w.status_code == 200 and w.content[:2] == b"PK"
     assert users["rail"].get("/api/aj/issues/99999/read").status_code == 404
     assert "<h2>Раздел</h2>" in ajprint.md("## Раздел") and "<ol>" in ajprint.md("1. раз\n2. два")
+
+
+def _jpeg(w=1600, h=900):
+    import io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new("RGB", (w, h), (200, 190, 170)).save(b, "JPEG")
+    return b.getvalue()
+
+
+def test_commons_license_filter():
+    from app import ajmedia
+    def page(i, lic, width=2000, restr="", mime="image/jpeg"):
+        return {"index": i, "title": f"File:Ship_{i}.jpg", "imageinfo": [{"mime": mime, "width": width, "thumburl": f"https://upload.wikimedia.org/x/{i}.jpg",
+                "descriptionurl": f"https://commons.wikimedia.org/wiki/File:Ship_{i}.jpg",
+                "extmetadata": {"LicenseShortName": {"value": lic}, "Artist": {"value": "<a href='x'>Ivan</a>"}, "Restrictions": {"value": restr},
+                                "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0"}}}]}
+    data = {"query": {"pages": {"1": page(1, "CC BY-SA 4.0"), "2": page(2, "CC BY-NC 2.0"), "3": page(3, "CC BY 4.0", restr="personality"),
+                                "4": page(4, "CC0", width=500), "5": page(5, "Public domain"), "6": page(6, "All rights reserved")}}}
+    out = ajmedia.search("ship", fetch=lambda url: json.dumps(data).encode())
+    assert [c["title"] for c in out] == ["Ship 1", "Ship 5"] and out[0]["author"] == "Ivan"
+
+
+def test_issue_has_photos_charts_and_schemes(users, admin, monkeypatch):
+    from app import ajmedia
+    calls = []
+    monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
+    monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"суда": {"p50": 9}}' if "суда" in code else '{"x": 6}'}, []))
+    n = {"k": 0}
+    def fake_search(q, n_=8, fetch=None):
+        n["k"] += 1
+        return [{"title": f"Photo {n['k']}", "thumb": f"https://upload.wikimedia.org/p{n['k']}.jpg", "page_url": f"https://commons.wikimedia.org/wiki/File:P{n['k']}.jpg",
+                 "license": "CC BY-SA 4.0", "license_url": "https://creativecommons.org/licenses/by-sa/4.0", "author": "Автор", "description": ""}]
+    real_save = ajmedia.save
+    monkeypatch.setattr(ajmedia, "search", fake_search)
+    monkeypatch.setattr(ajmedia, "save", lambda *a, **k: real_save(*a, fetch=lambda u: _jpeg(), **k))
+    cid = admin.post("/api/aj/cases", json={"text": "Расследуй компанию Альфа"}).json()["id"]
+    run_all()
+    c = db.one("SELECT status, phase, plan FROM aj_cases WHERE id=?", (cid,))
+    assert c["status"] == "done" and c["phase"] == "done"
+    iid = json.loads(c["plan"])["issue_id"]
+    assert len(ajmedia.issue_media(iid)) == 2
+    chart = '```chart\n{"type": "column", "title": "Вывоз", "unit": "млн т", "labels": ["2025", "2026"], "series": [{"name": "Ямал", "values": [1.96, 2.63]}], "source": "[E1]"}\n```'
+    scheme = '```scheme\n{"title": "Цепочка", "nodes": [{"id": "a", "label": "Сабетта", "kind": "main"}, {"id": "b", "label": "Хранилище", "kind": "closed"}], "edges": [{"from": "a", "to": "b", "label": "закрыто"}]}\n```'
+    db.run("UPDATE aj_issues SET body=body || ? WHERE id=?", ("\n\n## Графики\n\n" + chart + "\n\n" + scheme + "\n\n```chart\nне json\n```", iid))
+    page = users["rail"].get(f"/journal/{iid}").text
+    assert 'figure class="photo hero"' in page and "Фото: Автор" in page and "CC BY-SA 4.0" in page
+    assert page.count('figure class="data"') == 2 and "закрыто для участника" in page and "@@FIG@@" not in page and "Рис. 1." in page
+    assert "не json" not in page

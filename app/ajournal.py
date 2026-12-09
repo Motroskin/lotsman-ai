@@ -30,11 +30,11 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajgraph, db
+from . import ajgraph, ajmedia, db
 
-PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "ceo", "forecast", "write", "review", "done"]
+PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "ceo", "forecast", "write", "review", "art", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт",
-               "check": "Сверка", "ceo": "Решение гендира", "forecast": "Прогноз", "write": "Текст", "review": "Редактура", "done": "Выпуск"}
+               "check": "Сверка", "ceo": "Решение гендира", "forecast": "Прогноз", "write": "Текст", "review": "Редактура", "art": "Иллюстрации", "done": "Выпуск"}
 AGENTS = {"detective": "Детектив", "journalist": "Журналист", "eva": "Ева", "system": "Редакция"}
 MAX_CONCEPTS, MAX_MODELS, MAX_FIELD, MAX_LAW = 12, 3, 5, 6
 # Первоисточники права: тексты регламентов, санкционные списки, лицензии, законы, правила, страхование, суды
@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS aj_usage (
 def init():
     db.conn().executescript(SCHEMA)
     ajgraph.init()
+    ajmedia.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -468,6 +469,14 @@ def graph_backfill():
             short = ""
         db.run("UPDATE aj_issues SET short=? WHERE id=?", (short or i["title"][:90], i["id"]))
         return True
+    i2 = db.one("SELECT i.id, i.case_id FROM aj_issues i WHERE NOT EXISTS (SELECT 1 FROM aj_media m WHERE m.issue_id=i.id) "
+                "AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.key='aj_art_tried_' || i.id) ORDER BY i.id LIMIT 1")
+    if i2:
+        engine_state("working", "Ева подбирает фотографии к выпуску")
+        db.set_setting(f"aj_art_tried_{i2['id']}", True)
+        c2 = db.one("SELECT plan FROM aj_cases WHERE id=?", (i2["case_id"],))
+        illustrate(i2["case_id"], i2["id"], json.loads((c2 or {}).get("plan") or "{}"))
+        return True
     n = db.one("SELECT * FROM aj_notes WHERE graph_at IS NULL ORDER BY id LIMIT 1")
     if n:
         engine_state("working", f"Картотека: разбираю заметку «{n['topic']}»")
@@ -625,9 +634,27 @@ JSON: {{"say": "реплика Евы", "ok": true, "fix": "что дорабо�
     graph_note(c["id"], db.one("SELECT * FROM aj_notes WHERE id=?", (nid,)))
 
 
+CHART_STYLE = """
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as _plt
+    from cycler import cycler as _cy
+    _plt.rcParams.update({"figure.figsize": (9, 5), "figure.dpi": 150, "figure.facecolor": "white", "axes.facecolor": "white",
+        "axes.edgecolor": "#CFCAC0", "axes.spines.top": False, "axes.spines.right": False, "axes.grid": True, "grid.color": "#ECE9E3",
+        "grid.linewidth": 0.8, "axes.titlesize": 14, "axes.titleweight": "bold", "axes.titlelocation": "left", "axes.labelcolor": "#56565B",
+        "axes.labelsize": 11, "xtick.color": "#56565B", "ytick.color": "#56565B", "font.size": 11, "legend.frameon": False,
+        "lines.linewidth": 2.4, "axes.prop_cycle": _cy(color=["#1D1D1F", "#A87C3F", "#6E7F57", "#9A5B4B", "#6F6A8E"]), "savefig.bbox": "tight"})
+except Exception:
+    pass
+"""
+
+
 def run_code(code):
     from . import ai
     res, files = None, []
+    if "matplotlib" in code:
+        code = CHART_STYLE + code          # единый журнальный стиль графиков
     for ev in ai.run_python({"id": 0, "_cab": "sea"}, code, [], timeout=110):
         if ev.get("t") == "result":
             res, files = ev["res"], ev.get("files", [])
@@ -1404,6 +1431,19 @@ def step_write(c, plan):
 Главное: выпуск отвечает на главный вопрос — числом, рейтингом или да/нет — уже в заголовке и лиде. «Данных нет» — не находка; если данных не хватает, дай лучшую оценку со стороны с диапазоном и скажи, на чём она держится.
 Структура: «С чего мы начали»; «Что говорит физика и арифметика» — модели на реальных данных; «Модель и реальность» — что Детектив вывел расчётом и что Журналист нашёл в мире (уже есть, строится, опровергнуто); «Санкции и право» — кто под ограничениями, с какой даты, кому что запрещено и что это меняет; «На месте гендиректора» — варианты, какие из них закрыты и почему, что выбрал бы Детектив и что компания делает на самом деле (это мысленный эксперимент редакции, пометка [версия] или [расчёт], не слова реального руководства); «Где не сходится»; «Наш прогноз» — таблица вопрос / прогноз / диапазон / вероятность / срок и объяснение каждого (версии, которые держатся только на допущениях, — отдельно и с пометкой [версия]); «Как проверить нас» — сигналы; «Как мы считали» — сюда и только сюда собери оговорки и ограничения, не повторяй их в каждом абзаце; «Источники».
 
+Иллюстрации — часть журналистики, а не украшение:
+- 2–4 графика по числам из улик и моделей (не придумывай чисел): блок
+```chart
+{{"type": "column|bar|line", "title": "что показывает", "unit": "единицы", "labels": ["2025", "2026", "2027"], "series": [{{"name": "ряд", "values": [1.96, 2.63, 5.0]}}], "caption": "вывод в одну фразу", "source": "[E12], модель «…» [M3]"}}
+```
+- 1–2 схемы цепочки — путь продукта и денег, кто кому принадлежит, какие узлы закрыты санкциями для участника: блок
+```scheme
+{{"title": "…", "nodes": [{{"id": "a", "label": "Сабетта", "note": "погрузка", "kind": "main"}}, {{"id": "b", "label": "Объект", "note": "чей", "kind": "closed"}}], "edges": [{{"from": "a", "to": "b", "label": "закрыто санкциями", "kind": "closed"}}], "caption": "…"}}
+```
+  kind узла: main — объект расследования, closed — закрыто для участника, пусто — обычный.
+- Сравнения — таблицами Markdown с единицами в заголовках.
+Фотографии подберёт Ева отдельно — их в тексте не упоминай.
+
 Ответ — ТОЛЬКО текст выпуска в Markdown, без JSON и без пояснений. Первая строка — «# А ты знал, что…» (заголовок), вторая — «Коротко: …» (3–7 слов для обложки журнала, суть находки), затем лид из 2–3 предложений строками, начинающимися с «> », затем текст."""
     out, _ = llm(c["id"], "journalist", task, web=False, effort="medium", max_out=32000, plain=True)
     title, lead, body = split_article(out["_text"], plan.get("target") or c["title"])
@@ -1444,12 +1484,67 @@ JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что испра
     plan["issue_id"] = iid
     log(c["id"], "eva", "say", out.get("say") or "Выпускаем.")
     log(c["id"], "system", "issue", f"Выпуск опубликован: «{d['title']}».", {"issue_id": iid})
+    save_plan(c, plan, "art")
+
+
+ART_TYPES = ("facility", "vessel", "region", "asset", "technology", "route")
+
+
+def illustrate(case_id, issue_id, plan, max_photos=4):
+    """Ева подбирает фотографии со свободной лицензией: объекты, суда, порты, карты — не люди."""
+    i = db.one("SELECT title,body FROM aj_issues WHERE id=?", (issue_id,))
+    if not i:
+        return 0
+    heads = re.findall(r"^##\s+(.+)$", i["body"], re.M)
+    ents = []
+    tgt = ajgraph.target_id(plan)
+    if tgt:
+        near = ajgraph.neighborhood([tgt], hops=2, limit=120)
+        ids = list(near)
+        if ids:
+            ph = ",".join("?" * len(ids))
+            ents = [r["name"] for r in db.q(f"SELECT name FROM aj_nodes WHERE id IN ({ph}) AND type IN ({','.join('?' * len(ART_TYPES))}) LIMIT 30", (*ids, *ART_TYPES))]
+    task = f"""Ты — арт-редактор журнала. Подбери фотографии к выпуску «{i['title']}».
+Разделы: {'; '.join(heads)}
+Объекты из картотеки: {'; '.join(ents) or '—'}
+Фото ищем в Wikimedia Commons (свободные лицензии). Только объекты: порты, терминалы, заводы, суда и их классы, ледокольная проводка, карты, ландшафты региона. Никаких людей, логотипов и обложек.
+Дай {max_photos + 2} запросов на английском (как называют файлы в Commons), каждый — к разделу, где фото поможет читателю, и подпись по-русски: что на фото — так, чтобы подпись была верна для любого снимка по этому запросу.
+JSON: {{"say": "реплика Евы", "photos": [{{"query": "Sabetta port", "section": "точное название раздела", "caption": "Порт Сабетта на полуострове Ямал"}}]}}"""
+    out, _ = llm(case_id, "eva", task, web=False, effort="low", max_out=4000)
+    used = {m["page_url"] for m in db.q("SELECT page_url FROM aj_media")}
+    n = 0
+    for ph_ in (out.get("photos") or [])[:max_photos + 2]:
+        if n >= max_photos or not isinstance(ph_, dict) or not ph_.get("query"):
+            continue
+        try:
+            cands = ajmedia.search(str(ph_["query"])[:120])
+        except Exception:  # noqa: BLE001 — Commons недоступен: выпуск остаётся без фото
+            traceback.print_exc()
+            continue
+        for cand in cands:
+            if cand["page_url"] in used:
+                continue
+            try:
+                if ajmedia.save(case_id, issue_id, cand, str(ph_.get("section") or ""), str(ph_.get("caption") or cand["title"]), str(ph_["query"])):
+                    used.add(cand["page_url"])
+                    n += 1
+                    break
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+    return n
+
+
+def step_art(c, plan):
+    iid = plan.get("issue_id")
+    n = illustrate(c["id"], iid, plan) if iid else 0
+    log(c["id"], "eva", "say", f"Подобрала фотографии со свободной лицензией: {n}. У каждой — автор и лицензия в подписи." if n else
+        "Подходящих фотографий со свободной лицензией не нашлось — выпуск выходит с графиками и схемами.")
     db.run("UPDATE aj_cases SET status='done' WHERE id=?", (c["id"],))
     save_plan(c, plan, "done")
 
 
 STEPS = {"brief": step_brief, "study": step_study, "law": step_law, "model": step_model, "field": step_field, "recalc": step_recalc,
-         "check": step_check, "ceo": step_ceo, "forecast": step_forecast, "write": step_write, "review": step_review}
+         "check": step_check, "ceo": step_ceo, "art": step_art, "forecast": step_forecast, "write": step_write, "review": step_review}
 
 
 def next_case():
@@ -1624,6 +1719,7 @@ def mount(app, current_user, admin_user):
     def aj_case_del(cid: int, u=Depends(current_user)):
         own_or_admin(cid, u)
         ajgraph.forget_case(cid)
+        db.run("DELETE FROM aj_media WHERE case_id=?", (cid,))
         for t in ("aj_log", "aj_evidence", "aj_tools", "aj_issues", "aj_forecasts", "aj_norms"):
             db.run(f"DELETE FROM {t} WHERE case_id=?", (cid,))
         db.run("DELETE FROM aj_cases WHERE id=?", (cid,))
