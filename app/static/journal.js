@@ -3,8 +3,8 @@
    Своя память и свой бюджет; с остальным Лоцманом не связана. Читают все, заказывает администратор. */
 
 const AJ = { timer: 0, last: 0 };
-const AJ_PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "ceo", "forecast", "write", "review", "art", "done"];
-const AJ_PH = { brief: "Постановка", study: "Учёба", law: "Право", model: "Модели", field: "Реальность", recalc: "Пересчёт", check: "Сверка", ceo: "Гендир", forecast: "Прогноз",
+const AJ_PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"];
+const AJ_PH = { brief: "Постановка", study: "Учёба", law: "Право", model: "Модели", field: "Реальность", recalc: "Пересчёт", verify: "Источники", check: "Сверка", ceo: "Гендир", forecast: "Прогноз",
   write: "Текст", review: "Редактура", art: "Фото", done: "Выпуск" };
 const ajRead = id => "/journal/" + id;
 const ajPlain = t => String(t || "").replace(/\[(факт|расчёт|прогноз|версия)\]\s*/gi, "").replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1").replace(/\*\*/g, "");
@@ -89,12 +89,12 @@ async function viewJournal() {
         h("small", {}, [f.probability != null ? Math.round(f.probability * 100) + "%" : null, f.horizon, f.case_title].filter(Boolean).join(" · ")),
         h("span", { class: "aj-fst s-" + f.status }, AJ_FST[f.status]))))) : null,
     h("section", { class: "aj-sec" }, h("h2", {}, "Выпуски"),
-      lead ? h("a", { class: "aj-cover", href: ajRead(lead.id) }, h("small", {}, fmtWhen(lead.published_at)), h("h3", {}, lead.short || lead.title),
+      lead ? h("a", { class: "aj-cover", href: ajRead(lead.id) }, h("small", {}, fmtWhen(lead.published_at), " ", ajTrustTag(lead.trust)), h("h3", {}, lead.short || lead.title),
         lead.short ? h("p", { class: "aj-cover-q" }, lead.title) : null, h("p", {}, ajPlain(lead.lead).slice(0, 320) + (ajPlain(lead.lead).length > 320 ? "…" : "")),
         h("span", { class: "aj-cover-go" }, "Читать выпуск")) :
         h("p", { class: "aj-empty" }, "Выпусков пока нет. Закажите первое расследование — редакция начнёт с азов."),
       rest.length ? h("div", { class: "aj-issues" }, ...rest.map(i => h("a", { class: "aj-issue", href: ajRead(i.id) },
-        h("b", {}, i.short || i.title), h("span", {}, i.short ? i.title : ajPlain(i.lead).slice(0, 200)), h("small", {}, fmtWhen(i.published_at))))) : null),
+        h("b", {}, i.short || i.title), h("span", {}, i.short ? i.title : ajPlain(i.lead).slice(0, 200)), h("small", {}, fmtWhen(i.published_at), " ", ajTrustTag(i.trust))))) : null),
     past.length ? h("section", { class: "aj-sec" }, h("h2", {}, "Архив дел"), ...past.map(ajCaseCard)) : null);
   if (active.length) AJ.timer = setInterval(() => { if (!document.hidden && location.hash.replace(/\/$/, "") === "#/journal") viewJournalSoft(); }, 8000);
 }
@@ -144,7 +144,7 @@ const AJ_ROLE = {
   detective: "Модель мира: основы, право, расчёт на реальных данных. На время дела — «гендиректор» объекта: решает, как бы поступил при санкциях.",
   journalist: "Проверка реальности: есть ли уже то, что вывела модель, кто под санкциями. Прогнозы со стороны и текст выпуска.",
 };
-const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", field: "journalist", recalc: "detective", check: "detective", ceo: "detective", forecast: "journalist", write: "journalist", review: "eva", art: "eva" };
+const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", field: "journalist", recalc: "detective", verify: "eva", check: "detective", ceo: "detective", forecast: "journalist", write: "journalist", review: "eva", art: "eva" };
 const ajLead = (c, P) => c.phase === "ceo" && (P || {}).ceo ? "journalist" : c.phase === "forecast" && (P || {}).fq_revised && !(P || {}).fc_model_done ? "detective"
   : c.phase === "forecast" && (P || {}).fc_model_done && !(P || {}).fc_critic ? "eva" : AJ_LEAD[c.phase];
 
@@ -168,15 +168,38 @@ function ajDoing(agent, c, P) {
       journalist: "Ждёт: новости только после моделей" },
     field: { journalist: todo("field") ? (todo("field").type === "reality" ? `Проверяет реальность: модель «${todo("field").model}»` : todo("field").type === "sanctions" ? "Сверяет санкционные списки" : `В поле: «${todo("field").query}»`) : "Возвращается с поля", detective: "Ждёт, что из выводов модели уже есть в мире",
       eva: "Следит, чтобы у каждой улики была ссылка" },
+    verify: { eva: "Открывает каждый источник: назван ли там участник, есть ли числа, следует ли утверждение из текста", detective: "Ждёт: на неподтверждённые улики опираться нельзя",
+      journalist: "Ждёт вердикт по своим уликам" },
     check: { detective: "Сверяет улики с расчётами", journalist: "Готовит вопросы для прогноза", eva: "Ждёт сверку" },
     forecast: P.fc_model_done
       ? { journalist: "Делает точные прогнозы: где перевалки, сколько судов, когда", detective: "Отдал прогнозную модель, смотрит за цифрами", eva: "Следит, чтобы у прогноза были диапазон, вероятность и срок" }
       : { detective: "Считает прогнозную модель: Монте-Карло по диапазонам", journalist: "Ждёт расчёт, чтобы поставить прогнозы", eva: "Следит, чтобы входы были из заметок и улик" },
     write: { journalist: "Пишет выпуск", detective: "Передал расчёты Журналисту", eva: "Готовит чек-лист редактуры" },
     art: { eva: "Подбирает фото со свободной лицензией: порты, суда, заводы, карты", detective: "Выпуск сдан", journalist: "Выпуск сдан" },
-    review: { eva: "Проверяет выпуск по чек-листу", detective: "Ждёт решения Евы", journalist: "Ждёт решения Евы" },
+    review: { eva: "Сверяет каждый [факт] выпуска с его источником и проверяет по чек-листу", detective: "Ждёт решения Евы", journalist: "Ждёт решения Евы" },
   };
   return { t: (map[ph] || {})[agent] || "", on: lead };
+}
+
+const ajTrustTag = t => t == null ? null : h("span", { class: "aj-issue-trust " + (t >= 0.75 ? "hi" : t >= 0.45 ? "mid" : "lo"),
+  title: "Средняя надёжность фактов выпуска: каждый [факт] сверен с его источником" }, "надёжность " + nf(t, 2));
+const AJ_TV = { ok: "подтверждено", part: "частично", fail: "не подтверждено", other: "о другом участнике", contra: "опровергнуто", closed: "нет доступа" };
+const ajTrustCls = v => ({ ok: "yes", part: "soon", fail: "no", other: "no", contra: "no" }[v] || "unk");
+
+function ajTrustBlock(data, who) {
+  const T = data.trust || {}, ev = data.evidence || [];
+  if (!T.checked) return null;
+  const bad = ev.filter(e => e.trust_at && ["fail", "other", "contra"].includes(e.trust_verdict));
+  const by = T.by || {};
+  return h("div", { class: "aj-pblock" }, h("h3", {}, who("eva"), "Сверка с источниками"),
+    h("p", { class: "aj-trust-sum" }, T.mean != null ? h("b", {}, nf(T.mean, 2)) : null, T.mean != null ? " средняя надёжность · " : "",
+      `${T.checked} улик открыто и прочитано сервером`),
+    h("div", { class: "aj-trust-bar", role: "img", "aria-label": Object.entries(by).map(([k, n]) => `${AJ_TV[k] || k}: ${n}`).join(", ") },
+      ...["ok", "part", "closed", "fail", "other", "contra"].filter(k => by[k]).map(k => h("i", { class: "t-" + k, style: `flex:${by[k]}`, title: `${AJ_TV[k]}: ${by[k]}` }))),
+    h("small", { class: "muted" }, ["ok", "part", "closed", "fail", "other", "contra"].filter(k => by[k]).map(k => `${AJ_TV[k]} ${by[k]}`).join(" · ")),
+    ...bad.slice(0, 8).map(e => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-no" }, AJ_TV[e.trust_verdict]),
+      h("span", {}, ajPlain(e.claim).slice(0, 220)), e.trust_note ? h("small", {}, e.trust_note) : null,
+      h("a", { href: e.source_url, target: "_blank", rel: "noopener noreferrer" }, "источник"))));
 }
 
 function ajTeam(data) {
@@ -313,6 +336,7 @@ async function viewJournalCase(id) {
           h("span", {}, o.name), o.effect ? h("small", {}, o.effect) : null, (o.blocked_by || []).length ? h("small", {}, "Закрыт: " + o.blocked_by.join("; ")) : null)),
         ...(P.ceo_check || []).map(x => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + (x.status.startsWith("уже") ? "yes" : x.status.startsWith("готов") ? "soon" : x.status.startsWith("поступ") ? "no" : "unk") }, x.status),
           h("span", {}, x.action), x.found ? h("small", {}, x.found) : null, x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, "источник") : null))) : null,
+      ajTrustBlock(data, who),
       (P.recalc || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Пересчёт на данных"),
         ...P.recalc.map(x => item({ ...x, tool_id: x.new_tool_id }, "m"))) : null,
       P.field ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Поле"), ...P.field.map(x => item(x, "f")),
@@ -332,6 +356,10 @@ async function viewJournalCase(id) {
       if (r.data?.result) extra.push(h("pre", { class: "aj-res" }, r.data.result));
       if (r.data?.fix) extra.push(h("p", { class: "aj-fix" }, r.data.fix));
       if (r.kind === "graph" || r.data?.gaps) extra.push(h("button", { type: "button", class: "ajg-link", onclick: () => graphSec.scrollIntoView({ behavior: "smooth" }) }, "Открыть картотеку"));
+      if (r.data?.untrusted?.length) extra.push(h("ul", { class: "aj-fix" }, ...r.data.untrusted.map(e => h("li", {}, e.claim, " — ", h("b", {}, e.verdict), e.note ? ": " + e.note : "", " ",
+        h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, "источник")))));
+      if (r.data?.failed?.length) extra.push(h("ul", { class: "aj-fix" }, ...r.data.failed.map(e => h("li", {}, "«" + e.claim + "» — ", h("b", {}, AJ_TV[e.verdict] || e.verdict), e.note ? ": " + e.note : "", " ",
+        h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, "источник")))));
       if (r.data?.fixes) extra.push(h("ul", { class: "aj-fix" }, ...r.data.fixes.map(f => h("li", {}, f))));
       if (r.data?.findings?.length) extra.push(h("ul", { class: "aj-find" }, ...r.data.findings.map(f => h("li", {}, h("span", { class: "aj-lbl l-" + (AJ_LBL[f.label] || "ver") }, f.label || "версия"), " ", f.text))));
       const prev = feed.lastElementChild;

@@ -58,3 +58,5 @@ def _no_commons(monkeypatch):
     def offline(*a, **k):
         raise OSError("сеть в тестах отключена")
     monkeypatch.setattr(ajmedia, "_get", offline)
+    from app import ajtrust
+    monkeypatch.setattr(ajtrust, "_get", offline)      # и страницы источников: в тестах — только подставные

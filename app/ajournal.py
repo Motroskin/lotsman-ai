@@ -19,6 +19,7 @@
 Агенты «ничего не знают»: любое утверждение берётся из заметок или из найденного источника со ссылкой.
 """
 import datetime as dt
+import hashlib
 import json
 import re
 import threading
@@ -30,10 +31,10 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajgraph, ajmedia, db
+from . import ajgraph, ajmedia, ajtrust, db
 
-PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "ceo", "forecast", "write", "review", "art", "done"]
-PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт",
+PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"]
+PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт", "verify": "Источники",
                "check": "Сверка", "ceo": "Решение гендира", "forecast": "Прогноз", "write": "Текст", "review": "Редактура", "art": "Иллюстрации", "done": "Выпуск"}
 AGENTS = {"detective": "Детектив", "journalist": "Журналист", "eva": "Ева", "system": "Редакция"}
 MAX_CONCEPTS, MAX_MODELS, MAX_FIELD, MAX_LAW = 12, 3, 5, 6
@@ -91,6 +92,7 @@ def init():
     db.conn().executescript(SCHEMA)
     ajgraph.init()
     ajmedia.init()
+    ajtrust.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -366,9 +368,17 @@ def case_reality_text(plan):
 
 def case_evidence_text(case_id):
     rows = db.q("SELECT * FROM aj_evidence WHERE case_id=? ORDER BY id", (case_id,))
-    return "\n".join(f"- [E{e['id']}] ({e['kind']}, {e['reliability']}{', о: ' + e['subject'] if e.get('subject') else ''}) {e['claim']}"
-                     + (f" «{e['quote']}»" if e.get("quote") else "") + f" — {e['source_name'] or ''} {e['source_date'] or ''} {e['source_url']}"
-                     for e in rows) or "(улик нет)"
+    def line(e):
+        return (f"- [E{e['id']}] ({e['kind']}, {ajtrust.badge(e)}{', о: ' + e['subject'] if e.get('subject') else ''}) {e['claim']}"
+                + (f" «{e['trust_quote'] or e['quote']}»" if (e.get("trust_quote") or e.get("quote")) else "")
+                + f" — {e['source_name'] or ''} {e['source_date'] or ''} {e['source_url']}")
+    good = [line(e) for e in rows if ajtrust.usable(e)]
+    bad = [line(e) + (f" — {e['trust_note']}" if e.get("trust_note") else "") for e in rows if not ajtrust.usable(e)]
+    out = "\n".join(good) or "(улик нет)"
+    if bad:
+        out += ("\nНЕ ПОДТВЕРДИЛОСЬ ПРИ СВЕРКЕ С ИСТОЧНИКОМ — фактом не считать, опираться нельзя; если вывод держался на этом, он теперь версия:\n"
+                + "\n".join(bad))
+    return out
 
 
 # ---------- картотека (граф знаний и рассуждений) ----------
@@ -477,6 +487,31 @@ def graph_backfill():
         c2 = db.one("SELECT plan FROM aj_cases WHERE id=?", (i2["case_id"],))
         illustrate(i2["case_id"], i2["id"], json.loads((c2 or {}).get("plan") or "{}"))
         return True
+    if db.get_setting("aj_trust_backfill", True):
+        row = db.one("SELECT e.case_id FROM aj_evidence e JOIN aj_cases c ON c.id=e.case_id WHERE e.trust_at IS NULL "
+                     "AND c.status NOT IN ('active','queued') ORDER BY e.id LIMIT 1")
+        if row:
+            engine_state("working", "Ева сверяет улики прошлых дел с первоисточниками")
+            c = db.one("SELECT * FROM aj_cases WHERE id=?", (row["case_id"],))
+            ajtrust.verify_evidence(c["id"], llm, limit=12)
+            plan = json.loads(c["plan"] or "{}")
+            apply_trust(c, plan)
+            if not ajtrust.pending(c["id"]):
+                plan["trust"] = ajtrust.case_stats(c["id"])
+            db.run("UPDATE aj_cases SET plan=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), c["id"]))
+            return True
+        i3 = db.one("SELECT id, case_id, body FROM aj_issues WHERE trust_report IS NULL ORDER BY id LIMIT 1")
+        if i3:
+            engine_state("working", "Ева сверяет факты выпуска с источниками")
+            rep = ajtrust.check_article(i3["case_id"], i3["body"], llm, subject_of=lambda cl: subject_of(i3["case_id"], cl))
+            bad = ajtrust.failed(rep)
+            if bad:
+                db.run("UPDATE aj_issues SET body=? WHERE id=?", (ajtrust.downgrade(i3["body"], rep), i3["id"]))
+            ajtrust.save_issue(i3["id"], rep)
+            if i3["case_id"]:
+                log(i3["case_id"], "eva", "trust", "Выпуск сверен с источниками задним числом. " + (ajtrust.summary_line(rep) or "Фактов со ссылками нет.")
+                    + (f" {len(bad)} фактов не подтвердились — в тексте они теперь [версия]." if bad else ""))
+            return True
     n = db.one("SELECT * FROM aj_notes WHERE graph_at IS NULL ORDER BY id LIMIT 1")
     if n:
         engine_state("working", f"Картотека: разбираю заметку «{n['topic']}»")
@@ -974,7 +1009,7 @@ def step_field(c, plan):
     if not todo:
         plan["recalc"] = [{"tool_id": m["tool_id"], "name": m["name"], "status": "todo"} for m in plan.get("models", []) if m.get("status") == "done" and m.get("tool_id")]
         log(c["id"], "eva", "gate", "Поле отработано. Детектив, пересчитай модели на реальных данных: улики, нормы, проверка реальности.")
-        return save_plan(c, plan, "recalc" if plan["recalc"] else "check")
+        return save_plan(c, plan, "recalc" if plan["recalc"] else "verify")
     if todo.get("type") == "reality":
         new_ids = field_reality(c, plan, todo)
     elif todo.get("type") == "sanctions":
@@ -1022,7 +1057,7 @@ def step_recalc(c, plan):
     todo = next((x for x in plan.get("recalc", []) if x["status"] == "todo"), None)
     if not todo:
         log(c["id"], "eva", "gate", "Модели пересчитаны на данных. Детектив, сверяй.")
-        return save_plan(c, plan, "check")
+        return save_plan(c, plan, "verify")
     old = db.one("SELECT * FROM aj_tools WHERE id=?", (todo["tool_id"],)) or {}
     err = todo.get("error")
     extra = f"""Это ПЕРЕСЧЁТ. Модель была построена до поля, на справочных и учебных числах:
@@ -1058,6 +1093,71 @@ def step_recalc(c, plan):
         todo.update(status="failed", new_tool_id=tid)
         log(c["id"], "eva", "gate", f"Пересчёт «{todo['name']}» не дался — в сверке остаётся исходная модель, это будет сказано в выпуске.", {"tool_id": tid})
     save_plan(c, plan)
+
+
+def subject_of(case_id, claim):
+    """О каком участнике утверждение: самое длинное имя компании или актива из картотеки дела, найденное в тексте."""
+    tn = ajtrust.norm(claim)
+    best = ""
+    for r in db.q("SELECT n.id, n.name FROM aj_nodes n JOIN aj_node_cases nc ON nc.node_id=n.id WHERE nc.case_id=? "
+                  "AND n.type IN ('company','asset','facility','vessel')", (case_id,)):
+        names = [r["name"]] + [a["alias"] for a in db.q("SELECT alias FROM aj_aliases WHERE node_id=?", (r["id"],))]
+        hit, _ = ajtrust.find_subject(tn, [x for x in names if len(x) >= 3])
+        if hit and len(r["name"]) > len(best):
+            best = r["name"]
+    return best
+
+
+def apply_trust(c, plan):
+    """Улики, не подтвердившиеся источником: снять их вклад из картотеки и из проверки реальности и санкций."""
+    done = set(plan.get("trust_applied") or [])
+    bad = [e for e in db.q("SELECT * FROM aj_evidence WHERE case_id=? AND trust_at IS NOT NULL", (c["id"],))
+           if not ajtrust.usable(e) and e["id"] not in done]
+    if not bad:
+        return 0
+    urls = {_clean_url(e["source_url"]): e for e in bad}
+    # из картотеки снимаем только то, что держится лишь на неподтверждённых ссылках
+    good = {_clean_url(e["source_url"]) for e in db.q("SELECT * FROM aj_evidence WHERE case_id=?", (c["id"],)) if ajtrust.usable(e) and e["trust_at"]}
+    same = lambda u: _clean_url(u) in urls and _clean_url(u) not in good  # noqa: E731
+    gone = ajgraph.retract(c["id"], same)
+    for r in plan.get("reality") or []:
+        e = next((b for b in bad if _clean_url(b["source_url"]) == _clean_url(r.get("url")) and r["claim"][:80] in b["claim"]), None)
+        if e and r["status"] != "не удалось проверить":
+            r["found"] = (f"Было «{r['status']}», но источник этого не подтвердил ({ajtrust.VERDICTS.get(e['trust_verdict'])}: {e['trust_note'] or ''}). " + (r.get("found") or ""))[:1000]
+            r["status"] = "не удалось проверить"
+    for x in plan.get("sanctions") or []:
+        if x.get("listed") == "да" and _clean_url(x.get("url")) in urls:
+            x["listed"] = "не подтверждено"
+            x["details"] = ("Источник не подтвердил запись. " + (x.get("details") or ""))[:400]
+    for x in plan.get("ceo_check") or []:
+        if _clean_url(x.get("url")) in urls and not x["status"].startswith("не удалось"):
+            x["found"] = f"Было «{x['status']}», источник не подтвердил. " + (x.get("found") or "")
+            x["status"] = "не удалось проверить"
+    plan["trust_applied"] = sorted(done | {e["id"] for e in bad})
+    log(c["id"], "eva", "gate", f"Источники не подтвердили {len(bad)} улик — они больше не факты. "
+        + (f"Из картотеки снято {gone} записей, опиравшихся на них. " if gone else "")
+        + "Детектив, выводы на них теперь версии.", {"untrusted": [{"id": e["id"], "claim": e["claim"][:200], "verdict": ajtrust.VERDICTS.get(e["trust_verdict"]),
+                                                             "note": e["trust_note"], "url": e["source_url"]} for e in bad]})
+    return len(bad)
+
+
+def verify_new(c, plan, ids):
+    ajtrust.verify_evidence(c["id"], llm, ids=ids)
+    apply_trust(c, plan)
+
+
+def step_verify(c, plan):
+    """Ева сверяет каждую улику с её первоисточником: участник, числа, цитата, следует ли утверждение из текста."""
+    n = ajtrust.verify_evidence(c["id"], llm, limit=16)
+    left = ajtrust.pending(c["id"])
+    if left:
+        log(c["id"], "eva", "trust", f"Сверила с источниками ещё {n} улик, осталось {left}.")
+        return save_plan(c, plan)
+    apply_trust(c, plan)
+    st = ajtrust.case_stats(c["id"])
+    plan["trust"] = st
+    log(c["id"], "eva", "trust", ajtrust.stats_line(st), {"trust": st})
+    save_plan(c, plan, "check")
 
 
 def step_check(c, plan):
@@ -1201,6 +1301,7 @@ JSON: {"say": "реплика Журналиста", "checks": [{"n": 1, "status
             f"{sum(1 for r in res if r['status'].startswith('готов'))} готовит, {sum(1 for r in res if r['status'].startswith('поступ'))} — поступает иначе.", {"reality": res})
         save_plan(c, plan)
         if new_ids:
+            verify_new(c, plan, new_ids)
             graph_evidence(c["id"], new_ids)
         return
     log(c["id"], "eva", "gate", "Решение гендиректора сверено с реальностью. Прогноз строим из него.")
@@ -1464,6 +1565,15 @@ def step_write(c, plan):
 
 def step_review(c, plan):
     d = plan["draft"]
+    h = hashlib.sha1(d["body"].encode()).hexdigest()[:16]
+    if plan.get("integrity_for") != h:
+        rep = ajtrust.check_article(c["id"], d["body"], llm, subject_of=lambda cl: subject_of(c["id"], cl))
+        plan["integrity"], plan["integrity_for"] = rep, h
+        save_plan(c, plan)
+        log(c["id"], "eva", "trust", "Выпуск: " + (ajtrust.summary_line(rep) or "фактов со ссылками не нашла."),
+            {"integrity": {k: v for k, v in rep.items() if k != "facts"}, "failed": [{k: f[k] for k in ("claim", "url", "verdict", "note")} for f in ajtrust.failed(rep)]})
+    rep = plan.get("integrity") or {}
+    bad = ajtrust.failed(rep)
     task = f"""Проверь выпуск перед публикацией.
 Заголовок: {d['title']}
 Лид: {d['lead']}
@@ -1471,16 +1581,25 @@ def step_review(c, plan):
 {d['body'][:30000]}
 
 Чек-лист: (1) каждое утверждение помечено [факт]/[расчёт]/[прогноз]/[версия]; у прогнозов есть диапазон, вероятность и срок; (2) у фактов есть ссылки; (3) версии не выданы за факты; (4) нет частных лиц и личной жизни, люди — только в публичной роли; (5) утечки — только опубликованные; (6) расчёты опираются на модели редакции; (7) нет готовых обвинений в преступлениях без решения суда или официального документа; (8) заголовок и лид отвечают на главный вопрос расследования ({plan.get('question')}) числом, рейтингом или да/нет — «данных нет» в заголовке не годится; (9) оговорки собраны в «Как мы считали», а не повторяются в каждом абзаце; (10) прогнозы, которые держатся только на допущениях, не поданы как главная ставка; (11) есть разделы «Модель и реальность», «Санкции и право» и «На месте гендиректора»; решение гендиректора не выдано за слова реального руководства; (12) факты не перенесены с одного юрлица или проекта на другое; ни один вывод не опирается на объект, закрытый для участника санкциями или договорами.
+Сверка фактов с источниками (сделана кодом и отдельной проверкой): {ajtrust.summary_line(rep) or 'фактов со ссылками нет'}
+{chr(10).join(f"- не подтверждено: «{f['claim'][:200]}» — {f['note'][:160]}" for f in bad[:10])}
 JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что исправить"]}}"""
     out, _ = llm(c["id"], "eva", task, web=False, effort="low", max_out=6000)
-    if not out.get("ok") and not plan.get("revised"):
-        plan["fixes"] = [str(x)[:300] for x in (out.get("fixes") or [])][:10] or ["Проверь пометки и ссылки"]
+    src_fixes = [f"Факт «{f['claim'][:160]}» не подтверждается своим источником ({ajtrust.VERDICTS[f['verdict']]}: {f['note'][:160]}) {f['url']} — "
+                 "найди подтверждение среди улик, переделай в [версия] или убери" for f in bad[:8]]
+    if (not out.get("ok") or src_fixes) and not plan.get("revised"):
+        plan["fixes"] = (src_fixes + [str(x)[:300] for x in (out.get("fixes") or [])])[:14] or ["Проверь пометки и ссылки"]
         plan["revised"] = True
-        log(c["id"], "eva", "gate", out.get("say") or "Вернула текст на правку.", {"fixes": plan["fixes"]})
+        log(c["id"], "eva", "gate", (out.get("say") or "Вернула текст на правку.") + (f" Источники не подтвердили {len(bad)} фактов." if bad else ""), {"fixes": plan["fixes"]})
         return save_plan(c, plan, "write")
+    body = ajtrust.downgrade(d["body"], rep) if bad else d["body"]
+    if bad:
+        log(c["id"], "eva", "gate", f"После правки {len(bad)} фактов всё ещё не подтверждаются источником — в тексте их пометка сменена на [версия].")
     urls = sorted(set(known_urls(c["id"], plan).values()))
     iid = db.run("INSERT INTO aj_issues(case_id,title,short,lead,body,sources,published_at) VALUES(?,?,?,?,?,?,?)",
-                 (c["id"], d["title"], d.get("short") or "", d["lead"], d["body"], json.dumps(urls, ensure_ascii=False), time.time()))
+                 (c["id"], d["title"], d.get("short") or "", d["lead"], body, json.dumps(urls, ensure_ascii=False), time.time()))
+    if rep:
+        ajtrust.save_issue(iid, rep)
     plan["issue_id"] = iid
     log(c["id"], "eva", "say", out.get("say") or "Выпускаем.")
     log(c["id"], "system", "issue", f"Выпуск опубликован: «{d['title']}».", {"issue_id": iid})
@@ -1543,7 +1662,7 @@ def step_art(c, plan):
     save_plan(c, plan, "done")
 
 
-STEPS = {"brief": step_brief, "study": step_study, "law": step_law, "model": step_model, "field": step_field, "recalc": step_recalc,
+STEPS = {"brief": step_brief, "study": step_study, "law": step_law, "model": step_model, "field": step_field, "recalc": step_recalc, "verify": step_verify,
          "check": step_check, "ceo": step_ceo, "art": step_art, "forecast": step_forecast, "write": step_write, "review": step_review}
 
 
@@ -1641,7 +1760,7 @@ def mount(app, current_user, admin_user):
         from . import ai
         st = db.get_setting("aj_engine") or {"state": "idle", "msg": "Ждём заказа"}
         fc = db.one("SELECT SUM(status='open') o, SUM(status='hit') h, SUM(status='miss') m FROM aj_forecasts")
-        return {"issues": db.q("SELECT id,case_id,title,short,lead,published_at FROM aj_issues ORDER BY published_at DESC LIMIT 100"),
+        return {"issues": db.q("SELECT id,case_id,title,short,lead,trust,published_at FROM aj_issues ORDER BY published_at DESC LIMIT 100"),
                 "forecasts": {"open": fc["o"] or 0, "hit": fc["h"] or 0, "miss": fc["m"] or 0,
                               "latest": db.q("SELECT f.id,f.case_id,f.question,f.answer,f.probability,f.horizon,f.status,c.title case_title "
                                              "FROM aj_forecasts f JOIN aj_cases c ON c.id=f.case_id ORDER BY f.id DESC LIMIT 6")},
@@ -1674,6 +1793,7 @@ def mount(app, current_user, admin_user):
                 "evidence": db.q("SELECT * FROM aj_evidence WHERE case_id=? ORDER BY id", (cid,)),
                 "forecasts": db.q("SELECT * FROM aj_forecasts WHERE case_id=? ORDER BY id", (cid,)),
                 "norms": db.q("SELECT * FROM aj_norms WHERE case_id=? ORDER BY id", (cid,)),
+                "trust": ajtrust.case_stats(cid),
                 "engine": db.get_setting("aj_engine") or {}}
 
     def own_or_admin(cid, u):

@@ -844,6 +844,38 @@ def last_json(stdout):
         return None
 
 
+def retract(case_id, same_url):
+    """Улика не подтвердилась источником: её вклад уходит из картотеки — записи происхождения этого дела с этой ссылкой,
+    наблюдения показателей с неё и связи, у которых других оснований не осталось. Возвращает число снятых записей."""
+    n = 0
+    for e in db.q("SELECT id, prov FROM aj_edges WHERE prov LIKE '%http%'"):
+        lst = json.loads(e["prov"] or "[]")
+        keep = [x for x in lst if not (x.get("c") == case_id and x.get("u") and same_url(x["u"]))]
+        if len(keep) != len(lst):
+            n += len(lst) - len(keep)
+            if keep:
+                db.run("UPDATE aj_edges SET prov=?, n=? WHERE id=?", (json.dumps(keep, ensure_ascii=False), len(keep), e["id"]))
+            else:
+                db.run("DELETE FROM aj_edges WHERE id=?", (e["id"],))
+    for m in db.q("SELECT id, props FROM aj_nodes WHERE type='metric' AND props LIKE '%http%'"):
+        p = json.loads(m["props"] or "{}")
+        obs = p.get("obs") or []
+        keep = [o for o in obs if not (o.get("c") == case_id and o.get("src") and same_url(o["src"]))]
+        if len(keep) != len(obs):
+            n += len(obs) - len(keep)
+            p["obs"] = keep
+            db.run("UPDATE aj_nodes SET props=? WHERE id=?", (json.dumps(p, ensure_ascii=False), m["id"]))
+    for m in db.q("SELECT id, props FROM aj_nodes WHERE props LIKE '%\"sanctions\"%'"):
+        p = json.loads(m["props"] or "{}")
+        lst = p.get("sanctions") or []
+        keep = [x for x in lst if not (x.get("url") and same_url(x["url"]))]
+        if len(keep) != len(lst):
+            n += len(lst) - len(keep)
+            p["sanctions"] = keep
+            db.run("UPDATE aj_nodes SET props=? WHERE id=?", (json.dumps(p, ensure_ascii=False), m["id"]))
+    return n
+
+
 def forget_case(case_id):
     """Удаление дела: рассуждения дела уходят, знания о мире остаются (они общие для всех дел)."""
     ids = [r["id"] for r in db.q("SELECT n.id FROM aj_nodes n JOIN aj_node_cases nc ON nc.node_id=n.id WHERE nc.case_id=? AND n.layer='r'", (case_id,))]

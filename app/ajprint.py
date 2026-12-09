@@ -319,6 +319,15 @@ h1{font-size:44px;line-height:1.1;margin:0 0 20px;letter-spacing:-.012em;font-we
 .lead{font-size:21px;line-height:1.55;color:var(--ink2);margin:0}
 .meta{font:13px/1.4 system-ui,sans-serif;color:var(--ink3);margin-top:18px}
 .legendline{font:13px/1.6 system-ui,sans-serif;color:var(--ink2);margin:18px 0 0}
+.trust{font:13.5px/1.55 system-ui,sans-serif;color:var(--ink2);margin:14px 0 0;padding:10px 14px;border-radius:12px;background:#F4F2EC}
+.trust b{font-size:19px;color:#1D1D1F;margin-right:4px;font-variant-numeric:tabular-nums}
+.trust.hi{background:#EAF3EE}.trust.mid{background:#F7F0E1}.trust.lo{background:#F8E9E5}
+.trust-list{font:14px/1.55 system-ui,sans-serif;margin:10px 0 24px}.trust-list summary{cursor:pointer;color:var(--ink2)}
+.trust-list ol{padding-left:22px}.trust-list li{margin:8px 0}.trust-list small{display:block;color:var(--ink2)}
+.trust-list q{color:#4a4a4f;font-style:italic}.trust-list .tv{display:inline-block;font-size:11.5px;font-weight:600;padding:0 7px;margin-right:6px;border-radius:999px;background:#EEECE6}
+.trust-list .v-ok .tv{background:#EAF3EE;color:#2E7D5B}.trust-list .v-part .tv{background:#F7F0E1;color:#9A6A12}
+.trust-list .v-fail .tv,.trust-list .v-other .tv,.trust-list .v-contra .tv{background:#F8E9E5;color:#B4432F}
+@media print{.trust-list ol{display:block}}
 article{max-width:700px;margin:0 auto}
 article h2{font-size:28px;line-height:1.2;margin:52px 0 14px;padding-top:14px;border-top:1px solid var(--line)}
 article h3{font-size:21px;margin:32px 0 10px}
@@ -380,6 +389,38 @@ figure.data{background:#fff;box-shadow:0 0 0 1px var(--line)}
   figure,table,blockquote{break-inside:avoid}article h2{break-after:avoid}a{color:inherit}
   .tbl,figure{margin-left:0;margin-right:0}@page{margin:18mm 16mm}}
 """
+
+
+TV = {"ok": "подтверждено", "part": "частично", "fail": "не подтверждено", "other": "о другом участнике", "contra": "опровергнуто", "closed": "нет доступа"}
+
+
+def trust_parts(i):
+    """Полоса надёжности под лидом и раздел «Как мы проверяли факты» в конце выпуска."""
+    try:
+        rep = json.loads(i.get("trust_report") or "null")
+    except (TypeError, ValueError):
+        rep = None
+    if not rep or not rep.get("total"):
+        return "", ""
+    by = rep.get("by") or {}
+    down = sum(1 for f in rep.get("facts", []) if f.get("downgraded"))
+    sc = rep.get("score")
+    cls = "hi" if (sc or 0) >= 0.75 else "mid" if (sc or 0) >= 0.45 else "lo"
+    counts = ", ".join(f"{TV[k]} {by[k]}" for k in ("ok", "part", "closed", "fail", "other", "contra") if by.get(k))
+    strip = (f'<p class="trust {cls}"><b>{"" if sc is None else f"{sc:.2f}".replace(".", ",")}</b> надёжность фактов. '
+             f'Каждый [факт] сервер сверил с его источником: открыл страницу, нашёл участника и числа, проверил, следует ли утверждение из текста. '
+             f'Фактов: {rep["total"]} — {counts}.' + (f" {down} не подтвердились и переведены в версии." if down else "") + '</p>')
+    rows = []
+    for f in rep.get("facts", []):
+        q = f'<q>{E(f["quote"])}</q>' if f.get("quote") else ""
+        link = f'<a href="{E(f["url"])}">источник</a>' if re.match(r"https?://", f.get("url") or "") else ""
+        tr = "" if f.get("trust") is None else " · " + f"{f['trust']:.2f}".replace(".", ",")
+        rows.append(f'<li class="v-{E(f["verdict"])}"><span class="tv">{TV.get(f["verdict"], "")}{tr}</span>'
+                    f'{E(f["claim"])} {q} <small>{E(f.get("note") or "")}{" · в тексте — версия" if f.get("downgraded") else ""} {link}</small></li>')
+    sec = (f'<h2>Как мы проверяли факты</h2><p>Ссылка из поиска — ещё не доказательство. Ниже каждый факт выпуска и что нашлось на странице его источника.'
+           f' «Нет доступа» — сайт не открылся серверу (защита от роботов, платный доступ): такой факт не опровергнут, но и не сверен.</p>'
+           f'<details class="trust-list"><summary>Все {rep["total"]} фактов</summary><ol>{"".join(rows)}</ol></details>')
+    return strip, sec
 
 
 def render(iid, offline=False):
@@ -468,6 +509,7 @@ def render(iid, offline=False):
     article = re.sub(r"@@FIG@@", num, article)
     src_html = ("<h2>Все источники дела</h2><ol class=\"src\">" + "".join(f'<li><a href="{E(u)}">{E(u)}</a></li>' for u in sources if re.match(r"https?://", u)) + "</ol>") if sources else ""
     title = E(i["title"])
+    trust_strip, trust_sec = trust_parts(i)
     links = "" if offline else (f'<a href="/#/journal">← Журнал</a><a href="/api/aj/issues/{iid}/read?download=1">Скачать HTML</a>'
                                 f'<a href="/api/aj/issues/{iid}/docx">Скачать Word</a>'
                                 f'<button type="button" id="print" hidden>Печать или PDF</button>')
@@ -484,10 +526,12 @@ def render(iid, offline=False):
 {f'<p class="lead">{inline(i["lead"])}</p>' if i['lead'] else ''}
 <p class="legendline"><span class="lbl l-fact">факт</span> со ссылкой на источник · <span class="lbl l-calc">расчёт</span> по модели редакции ·
 <span class="lbl l-fc">прогноз</span> с диапазоном и сроком · <span class="lbl l-ver">версия</span> — гипотеза редакции</p>
+{trust_strip}
 </header>
 {hero}
 <article>
 {article}
+{trust_sec}
 {src_html}
 </article>
 <footer class="colophon">Выпуск подготовили Детектив, Журналист и Ева — ИИ-агенты редакции «А ты знал?» на платформе Лоцман.
@@ -508,6 +552,14 @@ def to_markdown(iid):
         s += "\n\n## Прогнозы редакции\n\n| Вопрос | Прогноз | Диапазон | Вероятность | Срок |\n|---|---|---|---:|---|\n" + "\n".join(
             f"| {f['question']} | {f['answer']} | {_fmt(f['low']) + '–' + _fmt(f['high']) + ' ' + (f['unit'] or '') if f['low'] is not None and f['high'] is not None else '—'} | "
             f"{str(round(f['probability'] * 100)) + '%' if f['probability'] is not None else '—'} | {f['horizon'] or '—'} |" for f in fcs)
+    from . import ajtrust
+    try:
+        rep = json.loads(i.get("trust_report") or "null")
+    except (TypeError, ValueError):
+        rep = None
+    if rep and rep.get("total"):
+        s += "\n\n## Как мы проверяли факты\n\n" + ajtrust.summary_line(rep) + "\n\n" + "\n".join(
+            f"- {TV.get(f['verdict'], '')}: {f['claim']} — {f.get('note') or ''} {f.get('url') or ''}" for f in rep.get("facts", []) if f["verdict"] != "ok")
     src = json.loads(i["sources"] or "[]")
     if src:
         s += "\n\n## Все источники дела\n\n" + "\n".join(f"- {u}" for u in src)
