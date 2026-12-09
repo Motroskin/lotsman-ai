@@ -426,7 +426,7 @@ def render(iid, offline=False):
     article = "".join(parts) + "".join(rest)
     src_html = ("<h2>Все источники дела</h2><ol class=\"src\">" + "".join(f'<li><a href="{E(u)}">{E(u)}</a></li>' for u in sources if re.match(r"https?://", u)) + "</ol>") if sources else ""
     title = E(i["title"])
-    links = "" if offline else (f'<a href="/api/aj/issues/{iid}/read?download=1">Скачать HTML</a>'
+    links = "" if offline else (f'<a href="/#/journal">← Журнал</a><a href="/api/aj/issues/{iid}/read?download=1">Скачать HTML</a>'
                                 f'<a href="/api/aj/issues/{iid}/docx">Скачать Word</a>'
                                 f'<button type="button" id="print" hidden>Печать или PDF</button>')
     script = "" if offline else '<script src="/static/ajprint.js"></script>'

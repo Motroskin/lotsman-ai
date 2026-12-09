@@ -8,10 +8,13 @@ from app import ajournal, db
 WIKI = "https://ru.wikipedia.org/wiki/Сжиженный_природный_газ"
 STD = "https://www.iso.org/standard/12345.html"
 NEWS = "https://example-news.org/company/report-2026"
+LAW = "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A32026R0261"
+PORT = "https://port.example.org/kamchatka-hub"
+OFAC = "https://ofac.treasury.gov/recent-actions/20231102"
 
 
 def fake_factory(calls):
-    def fake(case_id, agent, task, web=False, effort="medium", max_out=8000, want_code=False, plain=False):
+    def fake(case_id, agent, task, web=False, effort="medium", max_out=8000, want_code=False, plain=False, domains=None):
         if "картотеку редакции" in task:
             calls.append({"agent": agent, "web": web, "phase": "graph", "has_model": True, "task": task})
             if "улики с поля" in task:
@@ -26,6 +29,9 @@ def fake_factory(calls):
                                     {"s": "СПГ", "s_type": "commodity", "p": "is_a", "o": "Природный газ", "o_type": "concept", "source_url": WIKI}],
                         "metrics": []}, {}
             return {"entities": [], "triples": [], "metrics": []}, {}
+        if case_id is None:
+            calls.append({"agent": agent, "web": web, "phase": "idle", "has_model": True, "task": task})
+            return {"short": "Флота не хватает"}, {}
         phase = db.one("SELECT phase FROM aj_cases WHERE id=?", (case_id,))["phase"]
         has_model = bool(db.one("SELECT 1 FROM aj_tools WHERE case_id=? AND ok=1", (case_id,)))
         calls.append({"agent": agent, "web": web, "phase": phase, "has_model": has_model, "task": task})
@@ -40,6 +46,29 @@ def fake_factory(calls):
                               {"text": "Выдуманный факт", "value": "1", "unit": "", "source_url": "https://made-up.example/fact"}],
                     "formulas": [{"name": "оборот", "expr": "T = 2L/v + t", "meaning": "плечо, скорость, стоянки"}],
                     "new_concepts": [{"name": "Газовоз", "why": "чем возят"}]}, {ajournal._clean_url(WIKI): "СПГ", ajournal._clean_url(STD): "ISO"}
+        if "Сейчас ты изучаешь ПРАВО" in task:
+            assert not has_model, "право изучается до моделей"
+            return {"say": "Читаю регламент.", "norms": [
+                {"act": "Регламент ЕС 2026/261", "article": "ст. 3", "jurisdiction": "ЕС", "applies_to": "импорт российского СПГ", "rule": "запрет импорта по долгосрочным договорам",
+                 "effective_from": "2027-01-01", "source_url": LAW},
+                {"act": "Выдуманный закон", "rule": "что-то", "source_url": "https://made-up.example/law"}]}, {ajournal._clean_url(LAW): "EUR-Lex"}
+        if "проверить РЕАЛЬНОСТЬ" in task:
+            return {"say": "Проверяю.", "checks": [{"n": 1, "status": "уже есть", "found": "Перевалочный комплекс работает с 2023 года", "since": "2023", "source_url": PORT, "source_name": "Порт"},
+                                                    {"n": 2, "status": "уже есть", "found": "без ссылки", "source_url": "https://made-up.example/p"}]}, {ajournal._clean_url(PORT): "Порт"}
+        if "Проверь санкционный статус" in task:
+            return {"say": "Списки.", "entities": [{"entity": "Компания Альфа", "jurisdiction": "США", "listed": "да", "list": "SDN", "since": "2023-11-02",
+                                                    "details": "блокировка", "source_url": OFAC}]}, {ajournal._clean_url(OFAC): "OFAC"}
+        if "Пересмотри вопросы для прогноза" in task:
+            return {"say": "Уточняю.", "questions": ["Сколько судов понадобится в 2027 году", "Будут ли перевалки в 2027 году"]}, {}
+        if "критик прогнозной модели" in task:
+            return ({"say": "Модель повторяет допущения.", "ok": False, "issues": ["учти запрет ЕС с 2027 года"]} if "учти запрет" not in json.dumps(calls[-6:], ensure_ascii=False)
+                    else {"say": "Годится.", "ok": True}), {}
+        if "Это ПЕРЕСЧЁТ" in task:
+            assert "[E" in task and "Перевалочный комплекс" in task, "пересчёт видит улики и проверку реальности"
+            return {"say": "Пересчитываю на данных.", "name": "Оборот флота — на данных", "purpose": "рейсы", "how": "по уликам",
+                    "params": [{"name": "объём", "value": "20", "unit": "млн т", "basis": "[E1]"}],
+                    "maps": [{"entity": "Компания Альфа", "entity_type": "company", "metric": "вывоз", "unit": "млн т/год", "result_key": "x"}],
+                    "_code": "result={'x': 6}\nprint(json.dumps(result))"}, {}
         if "Детектив изучил понятие" in task:
             return {"say": "Годится.", "ok": True}, {}
         if "Построй расчётную модель" in task:
@@ -47,6 +76,7 @@ def fake_factory(calls):
             return {"say": "Считаю.", "name": "Оборот флота", "purpose": "рейсы", "how": "делим год на рейс",
                     "params": [{"name": "v", "value": "19", "unit": "уз", "basis": "допущение"}],
                     "maps": [{"entity": "Компания Альфа", "entity_type": "company", "metric": "вывоз", "unit": "млн т/год", "result_key": "x"}],
+                    "claims": [{"claim": "нужна перевалка на Камчатке", "test": "есть ли перевалочный комплекс"}, {"claim": "нужно 9 судов", "test": "сколько судов есть"}],
                     "_code": "params={'a': 2}\nresult={'x': params['a'] * 3}\nprint(json.dumps(result))"}, {}
         if "Теперь твой выход: поле" in task:
             return {"say": "В поле.", "evidence": [
@@ -66,11 +96,14 @@ def fake_factory(calls):
             assert "p50" in task, "прогноз опирается на расчёт Детектива"
             return {"say": "Ставлю на кон.", "forecasts": [
                 {"question": "Сколько судов понадобится", "answer": "9 судов", "value": 9, "unit": "судов", "low": 8, "high": 11,
-                 "probability": 80, "horizon": "2027", "basis": "прогнозная модель", "signals": "фрахт новых судов", "by": ["M1", "M999"], "about": "Компания Альфа"},
-                {"question": "Будут ли перевалки", "answer": "да, в Мурманске", "probability": 0.7, "horizon": "зима 2027"}]}, {}
+                 "probability": 80, "horizon": "2027", "basis": "прогнозная модель", "signals": "фрахт новых судов", "about": "Компания Альфа",
+                 "drivers": [{"what": "оборот", "source": "M1"}, {"what": "запрет", "source": "N1"}]},
+                {"question": "Будут ли перевалки", "answer": "да, в Мурманске", "probability": 0.7, "horizon": "зима 2027",
+                 "drivers": [{"what": "вероятность", "source": "допущение"}]}]}, {}
         if "Пиши выпуск" in task:
             assert "9 судов" in task, "прогнозы — в центре выпуска"
-            return {"_text": "```markdown\n# А ты знал, что флота не хватает?\n\n> Лид.\n\n" + "[прогноз] Нужно 9 судов. " * 20 + f"[факт] Заявлено 20 млн т ([источник]({NEWS})). [версия] См. также [чужое](https://fake.example/a) и https://fake.example/b\n```"}, {}
+            assert "Санкции" in task and "Перевалочный комплекс" in task, "выпуск видит санкции и проверку реальности"
+            return {"_text": "```markdown\n# А ты знал, что флота не хватает?\nКоротко: Флота не хватает\n\n> Лид.\n\n" + "[прогноз] Нужно 9 судов. " * 20 + f"[факт] Заявлено 20 млн т ([источник]({NEWS})). [версия] См. также [чужое](https://fake.example/a) и https://fake.example/b\n```"}, {}
         if "Проверь выпуск" in task:
             return {"say": "Выпускаем.", "ok": True}, {}
         raise AssertionError("неожиданный шаг: " + task[:80])
@@ -97,7 +130,15 @@ def test_full_case_follows_method(users, admin, monkeypatch):
     field = [x for x in calls if "Теперь твой выход: поле" in x["task"]]
     assert field and all(x["has_model"] and x["agent"] == "journalist" for x in field)
     first_field = calls.index(field[0])
-    assert all("Изучи с нуля" not in x["task"] and "Построй расчётную модель" not in x["task"] for x in calls[first_field:])
+    assert all("Изучи с нуля" not in x["task"] and ("Построй расчётную модель" not in x["task"] or "Это ПЕРЕСЧЁТ" in x["task"]) for x in calls[first_field:])
+    # право — до моделей; проверка реальности и санкций — первыми в поле; пересчёт — после поля
+    law = [i for i, x in enumerate(calls) if "Сейчас ты изучаешь ПРАВО" in x["task"]]
+    model = [i for i, x in enumerate(calls) if "Построй расчётную модель" in x["task"] and "Это ПЕРЕСЧЁТ" not in x["task"]]
+    reality = [i for i, x in enumerate(calls) if "проверить РЕАЛЬНОСТЬ" in x["task"]]
+    recalc = [i for i, x in enumerate(calls) if "Это ПЕРЕСЧЁТ" in x["task"]]
+    assert law and max(law) < min(model) and reality and min(reality) < first_field and recalc and min(recalc) > max(i for i, x in enumerate(calls) if x["phase"] == "field")
+    assert db.one("SELECT COUNT(*) n FROM aj_norms WHERE case_id=?", (cid,))["n"] == len([x for x in json.loads(c["plan"])["law"]]) * 1
+    assert any("критик прогнозной модели" in x["task"] for x in calls) and sum(1 for x in calls if "Построй прогнозную модель" in x["task"]) == 2
     assert all(not x["web"] for x in calls if "Построй расчётную модель" in x["task"])
     # выдуманный факт без найденной ссылки не попал в записную книжку
     note = db.one("SELECT * FROM aj_notes WHERE norm=?", (ajournal.norm_topic("СПГ"),))
@@ -107,14 +148,17 @@ def test_full_case_follows_method(users, admin, monkeypatch):
     plan = json.loads(c["plan"])
     assert any(x["name"] == "Газовоз" and x["status"] == "done" for x in plan["concepts"])
     # улика без ссылки отброшена; чужие ссылки вырезаны из текста
-    assert db.one("SELECT COUNT(*) n FROM aj_evidence WHERE case_id=?", (cid,))["n"] == len(plan["field"])
-    assert not db.one("SELECT 1 FROM aj_evidence WHERE source_url LIKE '%rumor%'")
+    assert not db.one("SELECT 1 FROM aj_evidence WHERE source_url LIKE '%rumor%'") and not db.one("SELECT 1 FROM aj_evidence WHERE source_url LIKE '%made-up%'")
+    assert any(r["status"] == "уже есть" and r["url"] == PORT for r in plan["reality"]) and any(r["status"] == "не удалось проверить" for r in plan["reality"])
+    assert plan["sanctions"][0]["listed"] == "да" and db.one("SELECT 1 FROM aj_evidence WHERE kind='sanctions'")
     issue = users["sea"].get(f"/api/aj/issues/{plan['issue_id']}").json()
     assert NEWS in issue["body"] and "fake.example" not in issue["body"]
     assert issue["title"] == "А ты знал, что флота не хватает?" and issue["lead"] == "Лид."
     # прогнозы: записаны, вероятность в долях, проверку ставит заказчик дела
     fcs = issue["forecasts"]
     assert len(fcs) == 2 and fcs[0]["probability"] == 0.8 and fcs[0]["low"] == 8
+    assert fcs[0]["grade"] == "forecast" and fcs[1]["grade"] == "version", "прогноз только на допущениях — версия"
+    assert db.one("SELECT short FROM aj_issues WHERE id=?", (plan["issue_id"],))["short"] == "Флота не хватает"
     assert users["rail"].post(f"/api/aj/forecasts/{fcs[0]['id']}", json={"status": "hit"}).status_code == 403
     assert admin.post(f"/api/aj/forecasts/{fcs[0]['id']}", json={"status": "hit", "note": "зафрахтовали"}).status_code == 200
     assert admin.get("/api/aj").json()["forecasts"]["hit"] >= 1

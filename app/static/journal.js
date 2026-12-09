@@ -3,8 +3,11 @@
    Своя память и свой бюджет; с остальным Лоцманом не связана. Читают все, заказывает администратор. */
 
 const AJ = { timer: 0, last: 0 };
-const AJ_PHASES = ["brief", "study", "model", "field", "check", "forecast", "write", "review", "done"];
-const AJ_PH = { brief: "Постановка", study: "Учёба", model: "Модели", field: "Поле", check: "Сверка", forecast: "Прогноз", write: "Текст", review: "Редактура", done: "Выпуск" };
+const AJ_PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "forecast", "write", "review", "done"];
+const AJ_PH = { brief: "Постановка", study: "Учёба", law: "Право", model: "Модели", field: "Реальность", recalc: "Пересчёт", check: "Сверка", forecast: "Прогноз",
+  write: "Текст", review: "Редактура", done: "Выпуск" };
+const ajRead = id => "/journal/" + id;
+const ajPlain = t => String(t || "").replace(/\[(факт|расчёт|прогноз|версия)\]\s*/gi, "").replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1").replace(/\*\*/g, "");
 const AJ_WHO = { detective: ["Детектив", "Д"], journalist: ["Журналист", "Ж"], eva: ["Ева", "Е"], system: ["Редакция", "·"] };
 const AJ_STATUS = { queued: "в очереди", active: "в работе", done: "выпущено", failed: "сбой", stopped: "остановлено" };
 Object.assign(ICONS, {
@@ -43,7 +46,7 @@ function ajFcRange(f) {
 function ajForecastCards(list, canManage, onChange) {
   return h("div", { class: "aj-fcs" }, ...list.map(f => h("article", { class: "aj-fc st-" + f.status },
     h("div", { class: "aj-fc-top" }, h("span", { class: "aj-fc-q" }, f.question), h("span", { class: "aj-fst s-" + f.status }, AJ_FST[f.status])),
-    h("b", { class: "aj-fc-a" }, f.answer),
+    h("b", { class: "aj-fc-a" }, f.grade === "version" ? h("span", { class: "aj-lbl l-ver", title: "Держится только на допущениях редакции" }, "версия") : null, f.grade === "version" ? " " : null, f.answer),
     h("div", { class: "aj-fc-meta" }, ...ajFcRange(f).map(x => h("span", {}, x))),
     f.probability != null ? h("span", { class: "aj-prob", title: "Вероятность по оценке редакции" }, h("span", { style: `width:${Math.round(f.probability * 100)}%` })) : null,
     f.basis ? h("p", {}, h("small", {}, "Основание: "), f.basis) : null,
@@ -86,10 +89,12 @@ async function viewJournal() {
         h("small", {}, [f.probability != null ? Math.round(f.probability * 100) + "%" : null, f.horizon, f.case_title].filter(Boolean).join(" · ")),
         h("span", { class: "aj-fst s-" + f.status }, AJ_FST[f.status]))))) : null,
     h("section", { class: "aj-sec" }, h("h2", {}, "Выпуски"),
-      lead ? h("a", { class: "aj-cover", href: "#/journal/issue/" + lead.id }, h("small", {}, fmtWhen(lead.published_at)), h("h3", {}, lead.title), h("p", {}, lead.lead)) :
+      lead ? h("a", { class: "aj-cover", href: ajRead(lead.id) }, h("small", {}, fmtWhen(lead.published_at)), h("h3", {}, lead.short || lead.title),
+        lead.short ? h("p", { class: "aj-cover-q" }, lead.title) : null, h("p", {}, ajPlain(lead.lead).slice(0, 320) + (ajPlain(lead.lead).length > 320 ? "…" : "")),
+        h("span", { class: "aj-cover-go" }, "Читать выпуск")) :
         h("p", { class: "aj-empty" }, "Выпусков пока нет. Закажите первое расследование — редакция начнёт с азов."),
-      rest.length ? h("div", { class: "aj-issues" }, ...rest.map(i => h("a", { class: "aj-issue", href: "#/journal/issue/" + i.id },
-        h("b", {}, i.title), h("span", {}, i.lead), h("small", {}, fmtWhen(i.published_at))))) : null),
+      rest.length ? h("div", { class: "aj-issues" }, ...rest.map(i => h("a", { class: "aj-issue", href: ajRead(i.id) },
+        h("b", {}, i.short || i.title), h("span", {}, i.short ? i.title : ajPlain(i.lead).slice(0, 200)), h("small", {}, fmtWhen(i.published_at))))) : null),
     past.length ? h("section", { class: "aj-sec" }, h("h2", {}, "Архив дел"), ...past.map(ajCaseCard)) : null);
   if (active.length) AJ.timer = setInterval(() => { if (!document.hidden && location.hash.replace(/\/$/, "") === "#/journal") viewJournalSoft(); }, 8000);
 }
@@ -136,11 +141,12 @@ function ajCaseCard(c) {
 /* ---------- дело: редакция за работой ---------- */
 const AJ_ROLE = {
   eva: "Метод: план, порядок изучения, проверка. Пускает в новости только после моделей.",
-  detective: "Физика и расчёт: учит основы с нуля, строит модели, сверяет улики с цифрами.",
-  journalist: "Прогнозы со стороны: где будут перевалки, сколько судов, какие объёмы и когда. Поле и текст выпуска.",
+  detective: "Модель мира: основы, право (санкции, запреты, лицензии), расчёт. Перестраивает модели на реальных данных.",
+  journalist: "Проверка реальности: есть ли уже то, что вывела модель, кто под санкциями. Прогнозы со стороны и текст выпуска.",
 };
-const AJ_LEAD = { brief: "eva", study: "detective", model: "detective", field: "journalist", check: "detective", forecast: "journalist", write: "journalist", review: "eva" };
-const ajLead = (c, P) => c.phase === "forecast" && !(P || {}).fc_model_done ? "detective" : AJ_LEAD[c.phase];
+const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", field: "journalist", recalc: "detective", check: "detective", forecast: "journalist", write: "journalist", review: "eva" };
+const ajLead = (c, P) => c.phase === "forecast" && (P || {}).fq_revised && !(P || {}).fc_model_done ? "detective"
+  : c.phase === "forecast" && (P || {}).fc_model_done && !(P || {}).fc_critic ? "eva" : AJ_LEAD[c.phase];
 
 function ajDoing(agent, c, P) {
   if (c.status === "done") return { t: { eva: "Выпуск проверен и опубликован", detective: "Расчёты сданы в выпуск", journalist: "Выпуск написан" }[agent], on: false };
@@ -152,9 +158,13 @@ function ajDoing(agent, c, P) {
     brief: { eva: "Разбирается, что за объект, и составляет план", detective: "Ждёт план от Евы", journalist: "Ждёт план от Евы" },
     study: { detective: todo("concepts") ? `Изучает с нуля «${todo("concepts").name}»` : "Дочитывает основы", eva: "Проверяет каждую заметку: основы, а не новости",
       journalist: "Рвётся в поле — Ева не пускает, пока нет модели" },
+    law: { detective: todo("law") ? `Читает право: «${todo("law").question}»` : "Сводит правовые рамки", eva: "Следит, чтобы нормы были из первоисточников",
+      journalist: "Ждёт: сначала право и модели" },
+    recalc: { detective: todo("recalc") ? `Пересчитывает «${todo("recalc").name}» на реальных данных` : "Досчитывает", eva: "Сравнивает учебную и реальную версии моделей",
+      journalist: "Передал Детективу улики и проверку реальности" },
     model: { detective: todo("models") ? `Строит модель «${todo("models").name}»` : "Досчитывает модели", eva: "Ждёт посчитанную модель, чтобы открыть поле",
       journalist: "Ждёт: новости только после моделей" },
-    field: { journalist: todo("field") ? `В поле: «${todo("field").query}»` : "Возвращается с поля", detective: "Держит модели под рукой для сверки",
+    field: { journalist: todo("field") ? (todo("field").type === "reality" ? `Проверяет реальность: модель «${todo("field").model}»` : todo("field").type === "sanctions" ? "Сверяет санкционные списки" : `В поле: «${todo("field").query}»`) : "Возвращается с поля", detective: "Ждёт, что из выводов модели уже есть в мире",
       eva: "Следит, чтобы у каждой улики была ссылка" },
     check: { detective: "Сверяет улики с расчётами", journalist: "Готовит вопросы для прогноза", eva: "Ждёт сверку" },
     forecast: P.fc_model_done
@@ -263,7 +273,7 @@ async function viewJournalCase(id) {
       h("p", { class: "aj-order-txt" }, c.order),
       h("div", { class: "aj-case-meta" }, h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status]), c.author ? h("span", {}, "заказал " + c.author) : null, c.kind === "outside" ? h("span", {}, "взгляд извне") : null,
         h("span", {}, nf(c.spent, 2) + " $"),
-        c.issue_id ? h("a", { class: "btn small amber", href: "#/journal/issue/" + c.issue_id }, "Читать выпуск") : null,
+        c.issue_id ? h("a", { class: "btn small amber", href: ajRead(c.issue_id) }, "Читать выпуск") : null,
         me && (c.status === "active" || c.status === "queued") ? h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/aj/cases/${id}/stop`, { method: "POST" }); viewJournalCase(id); } }, "Остановить") : null,
         me && (c.status === "failed" || c.status === "stopped") ? h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/aj/cases/${id}/resume`, { method: "POST" }); viewJournalCase(id); } }, "Вернуть в работу") : null,
         me ? h("button", { class: "iconbtn", "aria-label": "Удалить дело", title: "Удалить дело", onclick: async () => {
@@ -286,7 +296,16 @@ async function viewJournalCase(id) {
       P.object ? h("div", { class: "aj-pblock" }, h("h3", {}, who("eva"), "Объект"), h("p", {}, P.object)) : null,
       P.question ? h("div", { class: "aj-pblock" }, h("h3", {}, who("eva"), "Вопрос"), h("p", {}, P.question)) : null,
       P.concepts ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Учёба"), ...P.concepts.map(x => item(x, "c"))) : null,
+      P.law ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Право"), ...P.law.map(x => item({ ...x, name: x.question + (x.norms ? ` · норм ${x.norms}` : "") }, "l"))) : null,
       P.models ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Модели"), ...P.models.map(x => item(x, "m"))) : null,
+      (P.reality || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Модель и реальность"),
+        ...P.reality.map(r => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + ({ "уже есть": "yes", "объявлено или строится": "soon", "опровергнуто": "no", "нет и не планируется": "no" }[r.status] || "unk") }, r.status),
+          h("span", {}, r.claim), r.found ? h("small", {}, r.found) : null, r.url ? h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, "источник") : null))) : null,
+      (P.sanctions || []).filter(x => x.listed === "да").length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Санкции"),
+        ...P.sanctions.filter(x => x.listed === "да").map(x => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-no" }, x.jurisdiction || "санкции"),
+          h("span", {}, x.entity + (x.list ? " · " + x.list : "")), x.since ? h("small", {}, "с " + x.since) : null, x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, "первоисточник") : null))) : null,
+      (P.recalc || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Пересчёт на данных"),
+        ...P.recalc.map(x => item({ ...x, tool_id: x.new_tool_id }, "m"))) : null,
       P.field ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Поле"), ...P.field.map(x => item(x, "f")),
         data.evidence.length ? h("small", { class: "muted" }, `Улик со ссылками: ${data.evidence.length}`) : null) : null,
       !P.concepts ? h("p", { class: "note" }, "Ева составляет план: что изучить, что посчитать и где потом искать.") : null);
@@ -300,7 +319,7 @@ async function viewJournalCase(id) {
       const extra = [];
       if (r.data?.note_id) extra.push(h("a", { href: "#/journal/notes/" + r.data.note_id }, "Открыть заметку"));
       if (r.data?.tool_id) extra.push(h("a", { href: "#/journal/tool/" + r.data.tool_id }, "Открыть модель"));
-      if (r.data?.issue_id) extra.push(h("a", { href: "#/journal/issue/" + r.data.issue_id }, "Читать выпуск"));
+      if (r.data?.issue_id) extra.push(h("a", { href: ajRead(r.data.issue_id) }, "Читать выпуск"));
       if (r.data?.result) extra.push(h("pre", { class: "aj-res" }, r.data.result));
       if (r.data?.fix) extra.push(h("p", { class: "aj-fix" }, r.data.fix));
       if (r.kind === "graph" || r.data?.gaps) extra.push(h("button", { type: "button", class: "ajg-link", onclick: () => graphSec.scrollIntoView({ behavior: "smooth" }) }, "Открыть картотеку"));
@@ -332,32 +351,7 @@ async function viewJournalCase(id) {
 /* ---------- выпуск ---------- */
 async function viewJournalIssue(id) {
   ajStop();
-  const box = pageWrap();
-  box.classList.add("aj");
-  let i;
-  try { i = await api(`/api/aj/issues/${id}`); } catch (e) { return box.append(ajMast(), h("p", { class: "err" }, e.message)); }
-  document.title = i.title + " — А ты знал?";
-  ajFill(box,
-    ajMast(),
-    h("article", { class: "aj-article" },
-      h("div", { class: "aj-readbar" },
-        h("small", { class: "aj-date" }, fmtWhen(i.published_at)),
-        h("a", { class: "btn small amber", href: `/api/aj/issues/${id}/read`, target: "_blank", rel: "noopener" }, "Читать в отдельной вкладке"),
-        h("a", { class: "btn small ghost", href: `/api/aj/issues/${id}/read?download=1` }, "Скачать HTML"),
-        h("a", { class: "btn small ghost", href: `/api/aj/issues/${id}/docx` }, "Скачать Word")),
-      h("h1", {}, i.title),
-      i.lead ? h("p", { class: "aj-lead" }, i.lead) : null,
-      h("p", { class: "aj-legend" }, h("span", { class: "aj-lbl l-fact" }, "факт"), " со ссылкой · ", h("span", { class: "aj-lbl l-calc" }, "расчёт"), " по модели редакции · ", h("span", { class: "aj-lbl l-fc" }, "прогноз"), " с диапазоном и сроком · ",
-        h("span", { class: "aj-lbl l-ver" }, "версия"), " — гипотеза редакции"),
-      h("div", { class: "aj-body", html: ajMark(md(i.body)) }),
-      (i.forecasts || []).length ? h("section", { class: "aj-foot" }, h("h2", {}, "Прогнозы этого выпуска — сбываются ли"), ajForecastCards(i.forecasts, false)) : null,
-      i.tools.length ? h("section", { class: "aj-foot" }, h("h2", {}, "Модели редакции"), ...i.tools.map(t => h("a", { class: "aj-pi", href: "#/journal/tool/" + t.id }, h("i", { class: "ck done" }, "∑"), h("span", {}, t.name)))) : null,
-      i.sources.length ? h("section", { class: "aj-foot" }, h("h2", {}, "Все источники дела"), h("ol", { class: "aj-src" }, ...i.sources.map(u => h("li", {}, h("a", { href: u, target: "_blank", rel: "noopener noreferrer" }, u))))) : null,
-      h("p", { class: "aj-foot-links" }, h("a", { href: "#/journal/case/" + i.case_id }, "Как шло расследование"),
-        S.user.role === "admin" ? h("button", { class: "btn ghost small", onclick: async () => {
-          if (!(await ask("Снять выпуск?", "Выпуск исчезнет из журнала. Журнал работы и модели останутся.", "Снять"))) return;
-          await api(`/api/aj/issues/${id}`, { method: "DELETE" }); go("#/journal"); } }, "Снять выпуск") : null)));
-  box.querySelectorAll(".aj-body a").forEach(a => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+  location.replace(ajRead(id));     // выпуск читается в журнальном формате
 }
 
 /* ---------- записная книжка и модели ---------- */
