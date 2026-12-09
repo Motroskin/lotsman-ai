@@ -112,6 +112,7 @@ def test_article_facts_checked_and_downgraded(admin, pages, monkeypatch):
     ajtrust.save_issue(iid, rep)
     page = admin.get(f"/journal/{iid}").text
     assert "Как мы проверяли факты" in page and "о другом участнике" in page and "переведены в версии" in page
+    assert 'class="lbl l-fact ev v-ok" data-k="0"' in page and 'id="evmap"' in page and "19,6 млн тонн" in page   # карта доказательств
     assert any(i["id"] == iid and i["trust"] is not None for i in admin.get("/api/aj").json()["issues"])
 
 

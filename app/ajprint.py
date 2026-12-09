@@ -34,7 +34,8 @@ def inline(s):
                lambda m: f'<a href="{m.group(2).replace(chr(34), "%22")}">{m.group(1)}</a>', s)
     s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
     s = re.sub(r"(?<![\*\w])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\*\w])", r"<em>\1</em>", s)
-    s = re.sub(r"\[(факт|расчёт|прогноз|версия)\](?!\()", lambda m: f'<span class="lbl l-{LBL[m.group(1)]}">{m.group(1)}</span>', s, flags=re.I)
+    s = re.sub(r"\[(факт|расчёт|прогноз|версия)(?:#(\d+))?\](?!\()",
+               lambda m: f'<span class="lbl l-{LBL[m.group(1).lower()]}"{f" data-k={chr(34)}{m.group(2)}{chr(34)}" if m.group(2) else ""}>{m.group(1)}</span>', s, flags=re.I)
     s = re.sub(r"(?<=\d) (?=\d{3}\b)", "\u202f", s)     # 1 545 851 не разрывается по строкам
     return re.sub(r"\x00(\d+)\x00", lambda m: f"<code>{codes[int(m.group(1))]}</code>", s)
 
@@ -348,6 +349,16 @@ td{border-bottom:1px solid var(--line);padding:9px 10px;vertical-align:top}
 th.r,td.r{text-align:right;font-variant-numeric:tabular-nums}
 th.c,td.c{text-align:center}
 .lbl{display:inline-block;font:600 10.5px/1 system-ui,sans-serif;letter-spacing:.02em;padding:3px 6px 3px;border-radius:4px;vertical-align:2px;margin-right:2px}
+.lbl.ev{cursor:pointer;position:relative}.lbl.ev::after{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;margin-left:4px;vertical-align:middle;background:#4E9A76}
+.lbl.ev.v-part::after{background:#C9A257}.lbl.ev.v-closed::after{background:#B9B3A8}.lbl.ev.v-fail::after,.lbl.ev.v-other::after,.lbl.ev.v-contra::after{background:#B4432F}
+.lbl.ev:focus-visible{outline:2px solid #A87C3F;outline-offset:2px}
+.evpop{position:absolute;z-index:30;max-width:min(420px,92vw);background:#fff;border:1px solid #E4E1DA;border-radius:14px;box-shadow:0 12px 40px rgba(29,29,31,.14);
+padding:14px 16px;font:14px/1.5 system-ui,sans-serif;color:#1D1D1F}
+.evpop .tv{display:inline-block;font-size:11.5px;font-weight:600;padding:0 8px;border-radius:999px;background:#EEECE6;margin-bottom:6px}
+.evpop .v-ok{background:#EAF3EE;color:#2E7D5B}.evpop .v-part{background:#F7F0E1;color:#9A6A12}.evpop .v-fail,.evpop .v-other,.evpop .v-contra{background:#F8E9E5;color:#B4432F}
+.evpop blockquote{margin:8px 0;padding:0 0 0 10px;font:italic 14px/1.5 system-ui,sans-serif;border-left:3px solid #A87C3F;font-style:italic;color:#3a3a3e}
+.evpop small{display:block;color:#6E6E73;margin-top:4px}.evpop a{color:#1D1D1F}
+@media print{.lbl.ev::after{display:none}.evpop{display:none}}
 .l-fact{background:#e7eef9;color:var(--fact)}.l-calc{background:#e4f2ea;color:var(--calc)}.l-fc{background:#efe8f8;color:var(--fc)}
 .l-ver{background:#fff;color:var(--ver);box-shadow:inset 0 0 0 1px var(--ver)}
 figure{margin:34px -100px 38px;padding:20px 24px 16px;background:var(--tint);border-radius:10px;break-inside:avoid}
@@ -394,6 +405,39 @@ figure.data{background:#fff;box-shadow:0 0 0 1px var(--line)}
 TV = {"ok": "подтверждено", "part": "частично", "fail": "не подтверждено", "other": "о другом участнике", "contra": "опровергнуто", "closed": "нет доступа"}
 
 
+def evidence_marks(i):
+    """Карта доказательств: метка [факт] в предложении, которое сверяли с источником, получает номер записи сверки."""
+    from . import ajtrust
+    body = i["body"]
+    try:
+        rep = json.loads(i.get("trust_report") or "null") or {}
+    except (TypeError, ValueError):
+        rep = {}
+    by_claim = {f["claim"]: f for f in rep.get("facts", [])}
+    facts = []
+    for f in ajtrust.fact_claims(body, limit=60):
+        x = by_claim.get(f["claim"])
+        if not x or f["orig"] not in body:
+            continue
+        k = len(facts)
+        body = body.replace(f["orig"], re.sub(r"\[факт\]", f"[факт#{k}]", f["orig"], count=1, flags=re.I), 1)
+        facts.append({k2: x.get(k2) for k2 in ("claim", "url", "trust", "verdict", "note", "quote")})
+    return body, facts
+
+
+def evidence_html(html_, facts):
+    """Метки с номером — кнопки: по нажатию видно цитату со страницы источника, вердикт сверки и ссылку."""
+    def repl(m):
+        k = int(m.group(1))
+        if k >= len(facts):
+            return m.group(0)
+        f = facts[k]
+        t = f"{TV.get(f['verdict'], '')}" + (f", надёжность {f['trust']:.2f}" if f.get("trust") is not None else "") + (f": «{f['quote']}»" if f.get("quote") else "")
+        return f'class="lbl l-fact ev v-{E(f["verdict"] or "")}" data-k="{k}" tabindex="0" role="button" aria-label="Доказательство: {E(t)}" title="{E(t)}"'
+    html_ = re.sub(r'class="lbl l-fact" data-k="(\d+)"', repl, html_)
+    return html_ + (f'<script type="application/json" id="evmap">{json.dumps(facts, ensure_ascii=False).replace("</", "<\\/")}</script>' if facts else "")
+
+
 def trust_parts(i):
     """Полоса надёжности под лидом и раздел «Как мы проверяли факты» в конце выпуска."""
     try:
@@ -431,7 +475,8 @@ def render(iid, offline=False):
     plan = json.loads(c.get("plan") or "{}")
     fcs = db.q("SELECT * FROM aj_forecasts WHERE case_id=? ORDER BY id", (i["case_id"],))
     sources = json.loads(i["sources"] or "[]")
-    body_html = md(i["body"])
+    evbody, evfacts = evidence_marks(i)
+    body_html = evidence_html(md(evbody), evfacts)
     secs = split_sections(body_html)
     figs = {"forecast": [], "physics": [], "start": [], "method": []}
 
@@ -513,7 +558,7 @@ def render(iid, offline=False):
     links = "" if offline else (f'<a href="/#/journal">← Журнал</a><a href="/api/aj/issues/{iid}/read?download=1">Скачать HTML</a>'
                                 f'<a href="/api/aj/issues/{iid}/docx">Скачать Word</a>'
                                 f'<button type="button" id="print" hidden>Печать или PDF</button>')
-    script = "" if offline else '<script src="/static/ajprint.js"></script>'
+    script = "" if offline else '<script src="/static/ajprint.js?v=2"></script>'
     return f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} — А ты знал?</title><style>{CSS}</style></head>
