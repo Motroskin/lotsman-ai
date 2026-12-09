@@ -60,3 +60,5 @@ def _no_commons(monkeypatch):
     monkeypatch.setattr(ajmedia, "_get", offline)
     from app import ajtrust
     monkeypatch.setattr(ajtrust, "_get", offline)      # и страницы источников: в тестах — только подставные
+    from app import db
+    db.set_setting("aj_exam_weekly", False)             # плановый экзамен агентов включают отдельные тесты

@@ -31,7 +31,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajgraph, ajmedia, ajtrust, db
+from . import ajgraph, ajlearn, ajmedia, ajtrust, db
 
 PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт", "verify": "Источники",
@@ -93,6 +93,7 @@ def init():
     ajgraph.init()
     ajmedia.init()
     ajtrust.init()
+    ajlearn.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -213,6 +214,18 @@ def fence(text, langs=("python", "py")):
     return blocks[-1].strip() if blocks else ""
 
 
+_TL = threading.local()
+
+
+def llm_pure(*a, **k):
+    """Вызов без уроков редакции: для проверок «следует ли из текста» и оценки экзамена — там важен только данный текст."""
+    _TL.no_lessons = True
+    try:
+        return llm(*a, **k)
+    finally:
+        _TL.no_lessons = False
+
+
 def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_code=False, plain=False, domains=None):
     """Один шаг агента. Возвращает (dict, найденные ссылки). Тратит бюджет редакции, не платформы."""
     from . import ai
@@ -225,7 +238,9 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_co
         cl = ai.client()
     except Exception as e:  # noqa: BLE001
         raise Stop(str(e))
-    kw = dict(model=ai.models()[mk]["id"], instructions=(BASE_PLAIN if (plain or want_code) else BASE) + "\n\n" + PERSONA[agent], input=task,
+    lessons = "" if getattr(_TL, "no_lessons", False) else ajlearn.text_for(case_id)
+    kw = dict(model=ai.models()[mk]["id"], instructions=(BASE_PLAIN if (plain or want_code) else BASE) + "\n\n" + PERSONA[agent]
+              + ("\n\n" + lessons if lessons else ""), input=task,
               reasoning={"effort": effort}, max_output_tokens=max_out, store=False, safety_identifier="aj-redaction")
     if web:
         kw["tools"] = [{"type": "web_search", **({"filters": {"allowed_domains": list(domains)[:20]}} if domains else {})}]
@@ -275,6 +290,54 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_co
         out["_md"] = fence(text, ("markdown", "md")) or str(out.get("body_md") or "")
         out["_raw"] = text[-3000:]
     return out, urls
+
+
+def exam_ask(mk, instructions, question):
+    """Экзаменационный вопрос модели mk — без поиска, коротко. (ответ, стоимость) — из бюджета редакции."""
+    from . import ai
+    if spent_month() >= limit_usd():
+        raise Stop(f"Месячный бюджет редакции {limit_usd():g} $ исчерпан")
+    try:
+        cl = ai.client()
+    except Exception as e:  # noqa: BLE001
+        raise Stop(str(e))
+    r = cl.responses.create(model=ai.models()[mk]["id"], instructions=instructions, input=question, reasoning={"effort": "low"},
+                            max_output_tokens=3000, store=False, safety_identifier="aj-exam")
+    items = [o.model_dump() if hasattr(o, "model_dump") else o for o in (r.output or [])]
+    usage = r.usage.model_dump() if getattr(r, "usage", None) is not None and hasattr(r.usage, "model_dump") else {}
+    cost = ai._cost(mk, usage, items)[0]
+    db.run("INSERT INTO aj_usage(ts,case_id,agent,model,cost) VALUES(?,?,?,?,?)", (time.time(), None, "exam", ai.models()[mk]["id"], cost))
+    text = getattr(r, "output_text", None) or "".join(p.get("text", "") for it in items if it.get("type") == "message" for p in (it.get("content") or []))
+    return text, cost
+
+
+def exam_tick():
+    """Экзамен агентов, если он в очереди или пора плановый. После экзамена рабочей модели — допуск или пауза."""
+    ex = db.one("SELECT * FROM aj_exams WHERE status IN ('queued','running') ORDER BY id LIMIT 1")
+    if not ex:
+        if db.get_setting("aj_exam_weekly", True) and ajlearn.due(model_key()):
+            ajlearn.queue(model_key(), "плановый, раз в неделю")
+        return False
+    from . import ai
+    label = ai.models().get(ex["model"], {}).get("label", ex["model"]).split(" — ")[0]
+    engine_state("working", f"Экзамен агентов: {label}")
+    try:
+        r = ajlearn.run(ex["id"], llm_pure, exam_ask)
+    except Stop:
+        db.run("UPDATE aj_exams SET status='queued' WHERE id=?", (ex["id"],))
+        raise
+    except Exception as e:  # noqa: BLE001
+        db.run("UPDATE aj_exams SET status='failed', results=? WHERE id=?", (json.dumps({"error": str(e)[:300]}, ensure_ascii=False), ex["id"]))
+        return True
+    if ex["model"] == model_key():
+        if r["taught"] < ajlearn.PASS:
+            db.set_setting("aj_paused", True)
+            db.set_setting("aj_exam_block", {"model": ex["model"], "score": r["taught"], "at": time.time()})
+            engine_state("stopped", f"Модель {label} не сдала экзамен: {round(r['taught'] * 100)}% верных ответов с уроками "
+                         f"(нужно {round(ajlearn.PASS * 100)}%). Редакция на паузе — смените модель или снимите паузу.")
+        else:
+            db.set_setting("aj_exam_block", None)
+    return True
 
 
 def _charge(case_id, agent, mk, r):
@@ -493,7 +556,7 @@ def graph_backfill():
         if row:
             engine_state("working", "Ева сверяет улики прошлых дел с первоисточниками")
             c = db.one("SELECT * FROM aj_cases WHERE id=?", (row["case_id"],))
-            ajtrust.verify_evidence(c["id"], llm, limit=12)
+            ajtrust.verify_evidence(c["id"], llm_pure, limit=12)
             plan = json.loads(c["plan"] or "{}")
             apply_trust(c, plan)
             if not ajtrust.pending(c["id"]):
@@ -503,7 +566,7 @@ def graph_backfill():
         i3 = db.one("SELECT id, case_id, body FROM aj_issues WHERE trust_report IS NULL ORDER BY id LIMIT 1")
         if i3:
             engine_state("working", "Ева сверяет факты выпуска с источниками")
-            rep = ajtrust.check_article(i3["case_id"], i3["body"], llm, subject_of=lambda cl: subject_of(i3["case_id"], cl))
+            rep = ajtrust.check_article(i3["case_id"], i3["body"], llm_pure, subject_of=lambda cl: subject_of(i3["case_id"], cl))
             bad = ajtrust.failed(rep)
             if bad:
                 db.run("UPDATE aj_issues SET body=? WHERE id=?", (ajtrust.downgrade(i3["body"], rep), i3["id"]))
@@ -1142,13 +1205,13 @@ def apply_trust(c, plan):
 
 
 def verify_new(c, plan, ids):
-    ajtrust.verify_evidence(c["id"], llm, ids=ids)
+    ajtrust.verify_evidence(c["id"], llm_pure, ids=ids)
     apply_trust(c, plan)
 
 
 def step_verify(c, plan):
     """Ева сверяет каждую улику с её первоисточником: участник, числа, цитата, следует ли утверждение из текста."""
-    n = ajtrust.verify_evidence(c["id"], llm, limit=16)
+    n = ajtrust.verify_evidence(c["id"], llm_pure, limit=16)
     left = ajtrust.pending(c["id"])
     if left:
         log(c["id"], "eva", "trust", f"Сверила с источниками ещё {n} улик, осталось {left}.")
@@ -1567,7 +1630,7 @@ def step_review(c, plan):
     d = plan["draft"]
     h = hashlib.sha1(d["body"].encode()).hexdigest()[:16]
     if plan.get("integrity_for") != h:
-        rep = ajtrust.check_article(c["id"], d["body"], llm, subject_of=lambda cl: subject_of(c["id"], cl))
+        rep = ajtrust.check_article(c["id"], d["body"], llm_pure, subject_of=lambda cl: subject_of(c["id"], cl))
         plan["integrity"], plan["integrity_for"] = rep, h
         save_plan(c, plan)
         log(c["id"], "eva", "trust", "Выпуск: " + (ajtrust.summary_line(rep) or "фактов со ссылками не нашла."),
@@ -1580,7 +1643,7 @@ def step_review(c, plan):
 Текст:
 {d['body'][:30000]}
 
-Чек-лист: (1) каждое утверждение помечено [факт]/[расчёт]/[прогноз]/[версия]; у прогнозов есть диапазон, вероятность и срок; (2) у фактов есть ссылки; (3) версии не выданы за факты; (4) нет частных лиц и личной жизни, люди — только в публичной роли; (5) утечки — только опубликованные; (6) расчёты опираются на модели редакции; (7) нет готовых обвинений в преступлениях без решения суда или официального документа; (8) заголовок и лид отвечают на главный вопрос расследования ({plan.get('question')}) числом, рейтингом или да/нет — «данных нет» в заголовке не годится; (9) оговорки собраны в «Как мы считали», а не повторяются в каждом абзаце; (10) прогнозы, которые держатся только на допущениях, не поданы как главная ставка; (11) есть разделы «Модель и реальность», «Санкции и право» и «На месте гендиректора»; решение гендиректора не выдано за слова реального руководства; (12) факты не перенесены с одного юрлица или проекта на другое; ни один вывод не опирается на объект, закрытый для участника санкциями или договорами.
+Чек-лист: (1) каждое утверждение помечено [факт]/[расчёт]/[прогноз]/[версия]; у прогнозов есть диапазон, вероятность и срок; (2) у фактов есть ссылки; (3) версии не выданы за факты; (4) нет частных лиц и личной жизни, люди — только в публичной роли; (5) утечки — только опубликованные; (6) расчёты опираются на модели редакции; (7) нет готовых обвинений в преступлениях без решения суда или официального документа; (8) заголовок и лид отвечают на главный вопрос расследования ({plan.get('question')}) числом, рейтингом или да/нет — «данных нет» в заголовке не годится; (9) оговорки собраны в «Как мы считали», а не повторяются в каждом абзаце; (10) прогнозы, которые держатся только на допущениях, не поданы как главная ставка; (11) есть разделы «Модель и реальность», «Санкции и право» и «На месте гендиректора»; решение гендиректора не выдано за слова реального руководства; (12) факты не перенесены с одного юрлица или проекта на другое; ни один вывод не опирается на объект, закрытый для участника санкциями или договорами; (13) ни одно утверждение не противоречит урокам редакции [L…] — если противоречит, это ошибка, верни текст.
 Сверка фактов с источниками (сделана кодом и отдельной проверкой): {ajtrust.summary_line(rep) or 'фактов со ссылками нет'}
 {chr(10).join(f"- не подтверждено: «{f['claim'][:200]}» — {f['note'][:160]}" for f in bad[:10])}
 JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что исправить"]}}"""
@@ -1672,6 +1735,13 @@ def next_case():
 
 def tick():
     """Один шаг редакции. True — сделан шаг, False — работы нет или нельзя работать."""
+    if not db.get_setting("aj_paused", False):
+        try:
+            if exam_tick():             # допуск модели — раньше работы по делам
+                return True
+        except Stop as e:
+            engine_state("stopped", str(e))
+            return False
     c = next_case()
     if not c:
         try:
@@ -1736,6 +1806,25 @@ class OrderIn(BaseModel):
 class ResolveIn(BaseModel):
     status: str = Field(pattern="^(open|hit|miss)$")
     note: str = Field(default="", max_length=600)
+
+
+class LessonIn(BaseModel):
+    text: str = Field(min_length=5, max_length=2000)
+    subject: str = Field(default="", max_length=120)
+    kind: str = Field(default="fact", pattern="^(fact|rule)$")
+    question: str = Field(default="", max_length=800)
+    answer_key: str = Field(default="", max_length=600)
+    must: str = Field(default="", max_length=200)
+    must_not: str = Field(default="", max_length=200)
+    active: bool = True
+
+
+class DraftIn(BaseModel):
+    text: str = Field(min_length=5, max_length=2000)
+
+
+class ExamIn(BaseModel):
+    model: str = Field(max_length=20)
 
 
 class AjSettings(BaseModel):
@@ -1965,12 +2054,73 @@ def mount(app, current_user, admin_user):
     def aj_ontology(u=Depends(current_user)):
         return ajgraph.ontology()
 
+    @app.get("/api/aj/lessons")
+    def aj_lessons(u=Depends(current_user)):
+        from . import ai
+        exams = db.q("SELECT id,model,reason,status,score_raw,score_taught,cost,created_at,finished_at FROM aj_exams ORDER BY id DESC LIMIT 30")
+        return {"lessons": db.q("SELECT * FROM aj_lessons ORDER BY id DESC"), "board": ajlearn.board(), "exams": exams,
+                "model": model_key(), "models": {k: v["label"].split(" — ")[0] for k, v in ai.models().items()},
+                "pass": ajlearn.PASS, "block": db.get_setting("aj_exam_block"), "admin": u["role"] == "admin"}
+
+    @app.post("/api/aj/lessons/draft")
+    def aj_lesson_draft(b: DraftIn, u=Depends(admin_user)):
+        try:
+            return ajlearn.draft(b.text, llm_pure)
+        except Stop as e:
+            raise HTTPException(409, str(e))
+        except ValueError as e:
+            raise HTTPException(502, str(e))
+
+    @app.post("/api/aj/lessons")
+    def aj_lesson_add(b: LessonIn, u=Depends(admin_user)):
+        now = time.time()
+        lid = db.run("INSERT INTO aj_lessons(text,subject,kind,question,answer_key,must,must_not,source,active,created_by,created_at,updated_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (b.text.strip(), b.subject.strip(), b.kind, b.question.strip(), b.answer_key.strip(), b.must.strip(),
+                                                         b.must_not.strip(), "Поправка главного редактора, " + dt.date.today().strftime("%d.%m.%Y"),
+                                                         int(b.active), u["id"], now, now))
+        if b.question.strip():
+            ajlearn.queue(model_key(), "новый урок")
+        return {"id": lid}
+
+    @app.put("/api/aj/lessons/{lid}")
+    def aj_lesson_edit(lid: int, b: LessonIn, u=Depends(admin_user)):
+        if not db.one("SELECT 1 FROM aj_lessons WHERE id=?", (lid,)):
+            raise HTTPException(404, "Урок не найден")
+        db.run("UPDATE aj_lessons SET text=?,subject=?,kind=?,question=?,answer_key=?,must=?,must_not=?,active=?,updated_at=? WHERE id=?",
+               (b.text.strip(), b.subject.strip(), b.kind, b.question.strip(), b.answer_key.strip(), b.must.strip(), b.must_not.strip(), int(b.active), time.time(), lid))
+        return {"ok": True}
+
+    @app.delete("/api/aj/lessons/{lid}")
+    def aj_lesson_del(lid: int, u=Depends(admin_user)):
+        db.run("DELETE FROM aj_lessons WHERE id=?", (lid,))
+        return {"ok": True}
+
+    @app.post("/api/aj/exams")
+    def aj_exam(b: ExamIn, u=Depends(admin_user)):
+        from . import ai
+        if b.model not in ai.models():
+            raise HTTPException(400, "Нет такой модели")
+        eid = ajlearn.queue(b.model, "по запросу администратора")
+        if not eid:
+            raise HTTPException(409, "Экзамен этой модели уже в очереди или нет уроков с вопросами")
+        return {"id": eid}
+
+    @app.get("/api/aj/exams/{eid}")
+    def aj_exam_get(eid: int, u=Depends(current_user)):
+        e = db.one("SELECT * FROM aj_exams WHERE id=?", (eid,))
+        if not e:
+            raise HTTPException(404, "Экзамен не найден")
+        e["results"] = json.loads(e["results"] or "[]")
+        return e
+
     @app.put("/api/aj/settings")
     def aj_settings(b: AjSettings, u=Depends(admin_user)):
         from . import ai
         if b.limit_usd is not None:
             db.set_setting("aj_limit_usd", b.limit_usd)
         if b.model is not None and b.model in ai.models():
+            if b.model != model_key():
+                ajlearn.queue(b.model, "смена модели в админке")
             db.set_setting("aj_model", b.model)
         if b.paused is not None:
             db.set_setting("aj_paused", b.paused)

@@ -75,6 +75,7 @@ async function viewJournal() {
       h("span", { class: "aj-state s-" + (d.engine.state || "idle") }, h("i"), d.engine.msg || "Ждём заказа"),
       h("a", { href: "#/journal/notes" }, `Записная книжка · ${d.notes}`),
       h("a", { href: "#/journal/graph" }, `Картотека · ${nf((d.graph || {}).nodes)} сущностей`),
+      h("a", { href: "#/journal/lessons" }, "Уроки и экзамен"),
       h("span", {}, `Моделей посчитано · ${d.tools}`),
       h("span", { class: "aj-budget", title: "Общий месячный бюджет редакции, отдельный от лимитов платформы" },
         h("span", { class: "bar" }, h("span", { style: `width:${Math.min(100, B.spent / Math.max(B.limit, 0.01) * 100)}%` })),
@@ -389,6 +390,95 @@ async function viewJournalCase(id) {
 async function viewJournalIssue(id) {
   ajStop();
   location.replace(ajRead(id));     // выпуск читается в журнальном формате
+}
+
+/* ---------- уроки редакции и экзамен агентов ---------- */
+async function viewJournalLessons() {
+  ajStop();
+  const box = pageWrap();
+  box.classList.add("aj");
+  let d;
+  try { d = await api("/api/aj/lessons"); } catch (e) { return box.append(ajMast(), h("p", { class: "err" }, e.message)); }
+  const pct = x => x == null ? "—" : Math.round(x * 100) + "%";
+  const mname = k => d.models[k] || k;
+  const form = d.admin ? ajLessonForm(null, () => viewJournalLessons()) : null;
+  const running = d.exams.find(e => e.status === "queued" || e.status === "running");
+  const examSel = h("select", { class: "inp" }, ...Object.entries(d.models).map(([k, l]) => h("option", { value: k, selected: k === d.model }, l)));
+  ajFill(box,
+    ajMast("Уроки редакции: поправки главного редактора. Агенты получают их в каждом задании, а экзамен проверяет, что они их слушают."),
+    h("a", { class: "aj-back", href: "#/journal" }, icon("back"), "Журнал"),
+    d.block ? h("p", { class: "aj-exam-block" }, `Модель ${mname(d.block.model)} не сдала экзамен: ${pct(d.block.score)} верных ответов с уроками при пороге ${pct(d.pass)}. `
+      + "Редакция на паузе — смените модель или снимите паузу на главной журнала.") : null,
+    h("section", { class: "aj-sec" }, h("h2", {}, "Экзамен агентов"),
+      h("p", { class: "aj-sub" }, `Каждый урок с вопросом — экзаменационный билет. Модель отвечает дважды: без уроков (что знает и как рассуждает сама) и с уроками (слушает ли поправки). `
+        + `Допуск к работе — от ${pct(d.pass)} верных ответов с уроками. Экзамен идёт при смене модели и раз в неделю.`),
+      d.board.length ? h("table", { class: "list aj-board" },
+        h("tr", {}, h("th", {}, "Модель"), h("th", {}, "Без уроков"), h("th", {}, "С уроками"), h("th", {}, "Допуск"), h("th", {}, "Когда"), h("th", {}, "Стоило")),
+        ...d.board.map(e => h("tr", { class: e.model === d.model ? "cur" : "" },
+          h("td", {}, mname(e.model), e.model === d.model ? h("small", {}, " · рабочая") : null),
+          h("td", { class: "num" }, pct(e.score_raw)), h("td", { class: "num" }, h("b", {}, pct(e.score_taught))),
+          h("td", {}, h("span", { class: "aj-rst r-" + (e.score_taught >= d.pass ? "yes" : "no") }, e.score_taught >= d.pass ? "допущена" : "не допущена")),
+          h("td", {}, fmtWhen(e.finished_at)), h("td", { class: "num" }, nf(e.cost, 3) + " $")))) : h("p", { class: "aj-empty" }, "Экзаменов ещё не было."),
+      d.board.length ? h("details", { class: "aj-exam-det" }, h("summary", {}, "Ответы последнего экзамена рабочей модели"),
+        ...((d.board.find(e => e.model === d.model) || d.board[0]).results || []).map(x => h("div", { class: "aj-exam-q" },
+          h("b", {}, x.question),
+          ...["raw", "taught"].map(m => x[m] ? h("p", {}, h("span", { class: "aj-rst r-" + (x[m].ok ? "yes" : "no") }, (m === "raw" ? "без уроков: " : "с уроками: ") + (x[m].ok ? "верно" : "ошибка")),
+            " ", x[m].answer) : null)))) : null,
+      running ? h("p", { class: "note" }, `Экзамен ${mname(running.model)} ${running.status === "running" ? "идёт" : "в очереди"} (${running.reason}).`) : null,
+      d.admin ? h("div", { class: "aj-order-foot" }, h("label", {}, "Модель ", examSel),
+        h("button", { class: "btn ghost small", onclick: async () => {
+          try { await api("/api/aj/exams", { method: "POST", body: { model: examSel.value } }); toast("Экзамен поставлен в очередь"); viewJournalLessons(); }
+          catch (e) { toast(e.message, true); } } }, "Провести экзамен")) : null),
+    h("section", { class: "aj-sec" }, h("h2", {}, "Уроки"),
+      form,
+      ...d.lessons.map(l => h("article", { class: "aj-lesson" + (l.active ? "" : " off") },
+        h("div", { class: "aj-lesson-top" }, h("span", { class: "aj-rst" }, "L" + l.id + " · " + (l.kind === "rule" ? "правило" : "факт")),
+          l.subject ? h("small", {}, l.subject) : null, h("span", { class: "grow" }), h("small", { class: "muted" }, l.source || ""),
+          !l.active ? h("small", {}, "выключен") : null),
+        h("p", {}, l.text),
+        l.question ? h("p", { class: "aj-lesson-q" }, h("b", {}, "Билет: "), l.question, l.answer_key ? h("small", {}, "Ключ: " + l.answer_key) : null) : null,
+        d.admin ? h("div", { class: "aj-lesson-act" },
+          h("button", { class: "btn ghost small", onclick: e => e.currentTarget.closest(".aj-lesson").replaceWith(ajLessonForm(l, () => viewJournalLessons())) }, "Изменить"),
+          h("button", { class: "btn ghost small", onclick: async () => {
+            if (!(await ask("Удалить урок?", "Агенты перестанут его получать, билет уйдёт из экзамена.", "Удалить"))) return;
+            await api("/api/aj/lessons/" + l.id, { method: "DELETE" }); viewJournalLessons(); } }, "Удалить")) : null))));
+}
+
+function ajLessonForm(l, done) {
+  const f = {};
+  const inp = (k, ph, rows) => (f[k] = rows ? h("textarea", { class: "inp", rows, placeholder: ph }, l?.[k] || "") : h("input", { class: "inp", placeholder: ph, value: l?.[k] || "" }));
+  const kind = h("select", { class: "inp" }, h("option", { value: "fact", selected: l?.kind !== "rule" }, "факт"), h("option", { value: "rule", selected: l?.kind === "rule" }, "правило"));
+  const active = h("input", { type: "checkbox", checked: l ? !!l.active : true });
+  const raw = h("textarea", { class: "inp", rows: 3, placeholder: "Поправка своими словами. Например: «Ямал СПГ через хранилища Арктической перевалки не переваливается — они под санкциями»" });
+  const fields = h("div", { class: "aj-lesson-fields", hidden: !l },
+    h("label", {}, "Урок", inp("text", "Факт или правило — коротко и точно", 3)),
+    h("div", { class: "row" }, h("label", {}, "О ком", inp("subject", "участник; пусто — общее правило")), h("label", {}, "Вид", kind)),
+    h("label", {}, "Экзаменационный вопрос", inp("question", "Вопрос, на котором агент без урока ошибся бы", 2)),
+    h("label", {}, "Ключ", inp("answer_key", "Правильный ответ в одну фразу")),
+    h("div", { class: "row" }, h("label", {}, "Обязательные слова", inp("must", "через |, например: нет|не может")),
+      h("label", {}, "Слова-ошибки", inp("must_not", "через |"))),
+    h("label", { class: "chk" }, active, " урок включён"));
+  const body = () => ({ text: f.text.value.trim(), subject: f.subject.value.trim(), kind: kind.value, question: f.question.value.trim(), answer_key: f.answer_key.value.trim(),
+    must: f.must.value.trim(), must_not: f.must_not.value.trim(), active: active.checked });
+  const save = h("button", { class: "btn amber small", hidden: !l, onclick: async () => {
+    if (f.text.value.trim().length < 5) return f.text.focus();
+    try { await api("/api/aj/lessons" + (l ? "/" + l.id : ""), { method: l ? "PUT" : "POST", body: body() }); toast(l ? "Урок изменён" : "Урок добавлен"); done(); }
+    catch (e) { toast(e.message, true); } } }, l ? "Сохранить" : "Добавить урок");
+  const draft = l ? null : h("button", { class: "btn ghost small", onclick: async e => {
+    if (raw.value.trim().length < 5) return raw.focus();
+    const b = e.currentTarget; b.disabled = true; b.textContent = "Ева составляет урок…";
+    try {
+      const x = await api("/api/aj/lessons/draft", { method: "POST", body: { text: raw.value.trim() } });
+      for (const k of Object.keys(f)) f[k].value = x[k] || "";
+      kind.value = x.kind; fields.hidden = false; save.hidden = false;
+    } catch (err) { toast(err.message, true); }
+    b.disabled = false; b.textContent = "Составить урок";
+  } }, "Составить урок");
+  const manual = l ? null : h("button", { class: "btn ghost small", onclick: () => { f.text.value = raw.value; fields.hidden = false; save.hidden = false; } }, "Заполнить вручную");
+  return h("div", { class: "aj-lesson-form" },
+    l ? null : h("b", {}, "Новая поправка"), l ? null : raw,
+    l ? null : h("div", { class: "aj-order-foot" }, draft, manual, h("span", { class: "grow" })),
+    fields, h("div", { class: "aj-order-foot" }, h("span", { class: "grow" }), l ? h("button", { class: "btn ghost small", onclick: done }, "Отмена") : null, save));
 }
 
 /* ---------- записная книжка и модели ---------- */
