@@ -43,6 +43,20 @@ function ajFcRange(f) {
   if (f.horizon) parts.push("срок: " + f.horizon);
   return parts;
 }
+function ajCalib(C) {
+  if (!C || !C.resolved) return null;
+  const pct = x => Math.round(x * 100) + "%";
+  return h("div", { class: "aj-calib" },
+    C.brier != null ? h("div", { class: "aj-calib-b", title: "Оценка Брайера: средний квадрат ошибки вероятности. 0 — идеально, 0,25 — как подбрасывать монету" },
+      h("b", {}, nf(C.brier, 2)), h("small", {}, "оценка Брайера · 0 — идеально, 0,25 — монетка")) : null,
+    C.bins.length ? h("div", { class: "aj-calib-bins", role: "img", "aria-label": "Калибровка: " + C.bins.map(b => `говорили ${pct(b.said)} — сбылось ${pct(b.came)}`).join("; ") },
+      ...C.bins.map(b => h("div", { class: "bin", title: `${b.n} прогнозов: говорили ${pct(b.said)}, сбылось ${pct(b.came)}` },
+        h("span", { class: "col" }, h("i", { class: "said", style: `height:${b.said * 100}%` }), h("i", { class: "came", style: `height:${b.came * 100}%` })),
+        h("small", {}, `${Math.round(b.from * 100)}–${Math.round(Math.min(b.to, 1) * 100)}%`))),
+      h("small", { class: "aj-calib-leg" }, h("i", { class: "said" }), " говорили ", h("i", { class: "came" }), " сбылось")) : null,
+    C.ranges.n ? h("div", { class: "aj-calib-b" }, h("b", {}, pct(C.ranges.in / C.ranges.n)), h("small", {}, `фактов в диапазоне P10–P90 из ${C.ranges.n} · должно быть ~80%`)) : null);
+}
+
 function ajForecastCards(list, canManage, onChange) {
   return h("div", { class: "aj-fcs" }, ...list.map(f => h("article", { class: "aj-fc st-" + f.status },
     h("div", { class: "aj-fc-top" }, h("span", { class: "aj-fc-q" }, f.question), h("span", { class: "aj-fst s-" + f.status }, AJ_FST[f.status])),
@@ -51,7 +65,7 @@ function ajForecastCards(list, canManage, onChange) {
     f.probability != null ? h("span", { class: "aj-prob", title: "Вероятность по оценке редакции" }, h("span", { style: `width:${Math.round(f.probability * 100)}%` })) : null,
     f.basis ? h("p", {}, h("small", {}, "Основание: "), f.basis) : null,
     f.signals ? h("p", {}, h("small", {}, "Как проверить: "), f.signals) : null,
-    f.note ? h("p", { class: "aj-fc-note" }, f.note) : null,
+    f.note ? h("p", { class: "aj-fc-note" }, f.note, f.source_url && /^https?:\/\//.test(f.source_url) ? [" ", h("a", { href: f.source_url, target: "_blank", rel: "noopener noreferrer" }, "источник")] : null) : null,
     canManage ? h("div", { class: "aj-fc-act" }, ...[["hit", "Сбылся"], ["miss", "Не сбылся"], ["open", "Ждёт срока"]].filter(([k]) => k !== f.status).map(([k, l]) =>
       h("button", { class: "btn ghost small", onclick: async () => {
         try { await api(`/api/aj/forecasts/${f.id}`, { method: "POST", body: { status: k } }); toast("Отмечено"); onChange && onChange(); } catch (e) { toast(e.message, true); } } }, l))) : null)));
@@ -84,7 +98,9 @@ async function viewJournal() {
     active.length ? h("section", { class: "aj-sec" }, h("h2", {}, "В работе"), ...active.map(ajCaseCard)) : null,
     d.forecasts.latest.length ? h("section", { class: "aj-sec" }, h("h2", {}, "Прогнозы редакции"),
       h("p", { class: "aj-sub" }, `Ждут срока: ${d.forecasts.open} · сбылись: ${d.forecasts.hit} · не сбылись: ${d.forecasts.miss}`
-        + (d.forecasts.hit + d.forecasts.miss ? ` · точность ${Math.round(d.forecasts.hit / (d.forecasts.hit + d.forecasts.miss) * 100)}%` : "")),
+        + (d.forecasts.hit + d.forecasts.miss ? ` · точность ${Math.round(d.forecasts.hit / (d.forecasts.hit + d.forecasts.miss) * 100)}%` : "")
+        + ". Когда срок проходит, Журналист сам проверяет, что случилось, и сверяет ответ с источником."),
+      ajCalib(d.forecasts.calib),
       h("div", { class: "aj-fclist" }, ...d.forecasts.latest.map(f => h("a", { class: "aj-fcrow st-" + f.status, href: "#/journal/case/" + f.case_id },
         h("span", { class: "q" }, f.question), h("b", {}, f.answer),
         h("small", {}, [f.probability != null ? Math.round(f.probability * 100) + "%" : null, f.horizon, f.case_title].filter(Boolean).join(" · ")),

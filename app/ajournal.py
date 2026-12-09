@@ -31,7 +31,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajconflict, ajgraph, ajlearn, ajmedia, ajtrust, db
+from . import ajcalib, ajconflict, ajgraph, ajlearn, ajmedia, ajtrust, db
 
 PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт", "verify": "Источники",
@@ -95,6 +95,7 @@ def init():
     ajtrust.init()
     ajlearn.init()
     ajconflict.init()
+    ajcalib.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -559,6 +560,15 @@ def graph_backfill():
         c2 = db.one("SELECT plan FROM aj_cases WHERE id=?", (i2["case_id"],))
         illustrate(i2["case_id"], i2["id"], json.loads((c2 or {}).get("plan") or "{}"))
         return True
+    if db.get_setting("aj_forecast_check", True):
+        fs = ajcalib.due()
+        if fs:
+            f = fs[0]
+            engine_state("working", f"Журналист проверяет, сбылся ли прогноз: {f['question'][:80]}")
+            st, note = ajcalib.check(f, llm, verify_claim, _clean_url)
+            log(f["case_id"], "journalist", "resolve", f"Срок прогноза «{f['question']}» прошёл. "
+                + {"hit": "Сбылся.", "miss": "Не сбылся.", "open": "Пока не ясно — проверю через неделю."}[st] + f" {note}")
+            return True
     if db.get_setting("aj_trust_backfill", True):
         row = db.one("SELECT e.case_id FROM aj_evidence e JOIN aj_cases c ON c.id=e.case_id WHERE e.trust_at IS NULL "
                      "AND c.status NOT IN ('active','queued') ORDER BY e.id LIMIT 1")
@@ -1213,6 +1223,12 @@ def apply_trust(c, plan):
     return len(bad)
 
 
+def verify_claim(case_id, claim, url, quote=""):
+    """Сверить одно утверждение с источником: вердикт ok|part|fail|other|contra|closed."""
+    r = ajtrust.check_items(case_id, [{"claim": claim, "url": url, "quote": quote}], llm_pure)
+    return r[0]["verdict"] if r else "closed"
+
+
 def verify_new(c, plan, ids):
     ajtrust.verify_evidence(c["id"], llm_pure, ids=ids)
     apply_trust(c, plan)
@@ -1525,6 +1541,8 @@ JSON: {{"say": "реплика Евы", "ok": true, "issues": ["что испр�
 
 Твоя работа — точные прогнозы. По каждому вопросу: конкретный ответ (число, место, да/нет), диапазон P10–P90 для чисел, вероятность, срок, сигналы проверки. Никаких «возможно» без числа. Если честно предсказать нельзя — так и скажи и назови, каких данных не хватает.
 В drivers перечисли, на чём держится ответ, и для каждого — источник: улика [E…], норма [N…], модель [M…] или «допущение». Прогноз, который держится только на допущениях, будет опубликован как версия, а не как прогноз.
+Срок пиши так, чтобы его можно было проверить: дата «до 31.12.2027», квартал «II кв. 2027» или год.
+{ajcalib.text()}
 JSON:
 {{"say": "реплика Журналиста",
  "forecasts": [{{"question": "вопрос", "answer": "точный ответ одной фразой", "value": число или null, "unit": "единицы",
@@ -1895,8 +1913,9 @@ def mount(app, current_user, admin_user):
         from . import ai
         st = db.get_setting("aj_engine") or {"state": "idle", "msg": "Ждём заказа"}
         fc = db.one("SELECT SUM(status='open') o, SUM(status='hit') h, SUM(status='miss') m FROM aj_forecasts")
+        cal = ajcalib.stats()
         return {"issues": db.q("SELECT id,case_id,title,short,lead,trust,published_at FROM aj_issues ORDER BY published_at DESC LIMIT 100"),
-                "forecasts": {"open": fc["o"] or 0, "hit": fc["h"] or 0, "miss": fc["m"] or 0,
+                "forecasts": {"open": fc["o"] or 0, "hit": fc["h"] or 0, "miss": fc["m"] or 0, "calib": cal,
                               "latest": db.q("SELECT f.id,f.case_id,f.question,f.answer,f.probability,f.horizon,f.status,c.title case_title "
                                              "FROM aj_forecasts f JOIN aj_cases c ON c.id=f.case_id ORDER BY f.id DESC LIMIT 6")},
                 "cases": [_case_public(c) for c in db.q("SELECT * FROM aj_cases ORDER BY CASE WHEN status IN ('active','queued') THEN 0 ELSE 1 END, id DESC LIMIT 50")],

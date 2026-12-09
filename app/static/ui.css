@@ -1056,3 +1056,9 @@ html[data-theme=dark] .vmark .vname{text-shadow:0 0 3px #161617,0 0 6px #161617}
 .aj-lesson-form [hidden]{display:none!important}
 .aj-conf{padding:6px 0;border-bottom:1px solid var(--line);font-size:13.5px}.aj-conf summary{cursor:pointer;list-style:none}
 .aj-conf summary::-webkit-details-marker{display:none}.aj-conf p{margin:6px 0 0;color:var(--ink-2)}.aj-conf-res{color:var(--ink)!important}
+.aj-calib{display:flex;gap:28px;align-items:flex-end;flex-wrap:wrap;margin:4px 0 14px}
+.aj-calib-b{display:grid}.aj-calib-b b{font-size:26px;font-variant-numeric:tabular-nums}.aj-calib-b small{color:var(--ink-3);font-size:12px;max-width:220px}
+.aj-calib-bins{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}.aj-calib-bins .bin{display:grid;justify-items:center;gap:4px}
+.aj-calib-bins .col{display:flex;gap:3px;align-items:flex-end;height:56px}.aj-calib-bins .col i{display:block;width:9px;border-radius:3px 3px 0 0;min-height:2px}
+.aj-calib-bins i.said{background:#C9C4BA}.aj-calib-bins i.came{background:var(--amber)}.aj-calib-bins small{font-size:11px;color:var(--ink-3)}
+.aj-calib-leg{width:100%;font-size:11.5px;color:var(--ink-3)}.aj-calib-leg i{display:inline-block;width:8px;height:8px;border-radius:2px;vertical-align:middle}
