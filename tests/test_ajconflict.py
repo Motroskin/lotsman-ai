@@ -13,7 +13,7 @@ def test_registry_finds_and_ranks_and_detective_must_resolve(admin, monkeypatch)
             "sanctions": [{"entity": "Арктическая перевалка", "jurisdiction": "США", "listed": "да", "list": "SDN", "since": "2023", "url": "https://ofac.example/x"},
                           {"entity": "Арктическая перевалка", "jurisdiction": "США", "listed": "не подтверждено", "since": "", "url": ""}]}
     cid = db.run("INSERT INTO aj_cases(title,order_text,kind,status,phase,plan,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                 ("Ямал", "Ямал", "investigate", "active", "check", json.dumps(plan, ensure_ascii=False), now, now))
+                 ("Ямал", "Ямал", "investigate", "done", "check", json.dumps(plan, ensure_ascii=False), now, now))
     y = ajgraph.upsert("company", "Ямал СПГ", cid)
     plan["target_node"] = y
     ajgraph.metric(y, "производство СПГ", 19.6, "млн т", {"l": "факт", "u": "https://a.example/1", "c": cid}, cid, "2025")

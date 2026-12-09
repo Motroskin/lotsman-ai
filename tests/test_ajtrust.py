@@ -49,7 +49,7 @@ def pages(monkeypatch):
 def make_case(plan):
     now = time.time()
     return db.run("INSERT INTO aj_cases(title,order_text,kind,status,phase,plan,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                  ("Ямал", "Проверь", "investigate", "active", "verify", json.dumps(plan, ensure_ascii=False), now, now))
+                  ("Ямал", "Проверь", "investigate", "done", "verify", json.dumps(plan, ensure_ascii=False), now, now))
 
 
 def test_numbers_are_normalized():

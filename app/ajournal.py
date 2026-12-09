@@ -31,7 +31,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajcalib, ajconflict, ajgraph, ajlearn, ajmedia, ajtrust, db
+from . import ajcalib, ajconflict, ajgraph, ajlearn, ajlib, ajmedia, ajtrust, db
 
 PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт", "verify": "Источники",
@@ -96,6 +96,7 @@ def init():
     ajlearn.init()
     ajconflict.init()
     ajcalib.init()
+    ajlib.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -785,12 +786,31 @@ def step_law(c, plan):
         n = db.one("SELECT COUNT(*) n FROM aj_norms WHERE case_id=?", (c["id"],))["n"]
         log(c["id"], "eva", "gate", f"Правовые рамки собраны: норм — {n}. Теперь модели: каждое ограничение с датой — их параметр.")
         return save_plan(c, plan, "model")
+    if not todo.get("lib_done"):
+        todo["lib_done"] = True
+        good, gone = ajlib.law_for(c["id"], todo["question"] + " " + (todo.get("why") or ""), plan.get("target") or "")
+        if len(good) >= 3:
+            out, _ = llm(c["id"], "detective", f"""БИБЛИОТЕКА ПРАВА редакции — нормы из прошлых дел, со ссылками на первоисточники:
+{ajlib.law_text(good)}
+{('Истекли и не применяются: ' + '; '.join(f"{n['act']} {n['article'] or ''} (по {n['effective_to']})" for n in gone)) if gone else ''}
+
+Объект: {plan.get('target')}. Вопрос права: «{todo['question']}» — {todo['why']}
+Выбери нормы библиотеки, которые относятся к вопросу и к этому объекту (reuse). Хватает ли их, чтобы ответить на вопрос (enough)? Если нет — что именно ещё найти (need). Нормы с пометкой ПЕРЕПРОВЕРИТЬ бери, но enough тогда — только если их статус не мог измениться.
+JSON: {{"say": "реплика Детектива", "reuse": ["LN…"], "enough": false, "need": "что ещё найти"}}""", web=False, effort="low", max_out=4000)
+            n = ajlib.adopt_norms(c["id"], [x for x in (out.get("reuse") or []) if isinstance(x, (str, int))])
+            if n:
+                log(c["id"], "detective", "law", f"«{todo['question']}»: из библиотеки права взято норм — {n}." + (" Их хватает — поиск не нужен." if out.get("enough") is True else ""))
+            if n and out.get("enough") is True:
+                todo.update(status="done", norms=n, reused=True)
+                return save_plan(c, plan)
+            todo["need"] = str(out.get("need") or "")[:400]
     wide = bool(todo.get("wide"))
     task = f"""{kind_line(c)} Объект: {plan.get('target')}. Главный вопрос: {plan.get('question')}
 Сейчас ты изучаешь ПРАВО, не новости. Вопрос: «{todo['question']}» — {todo['why']}
 Ищи первоисточники: тексты регламентов и решений ЕС (EUR-Lex), санкционные списки и генеральные лицензии OFAC, решения Великобритании (OFSI), российские законы и постановления, правила плавания по Севморпути и правила портов, требования страхования (P&I, Международная группа клубов), лицензии на экспорт, судебные решения. Пересказ в СМИ годится только как путь к первоисточнику.
 Для каждой нормы: акт и статья; юрисдикция; к кому и чему применяется (компания, проект, судно, терминал, товар, услуга — перевалка, страхование, фрахт, финансирование); что именно запрещено, разрешено или требуется; с какой даты действует и до какой; исключения и переходные периоды. Не толкуй шире текста: если применимость к объекту не установлена — так и пиши в applies_to.
-Уже собранные нормы: {case_norms_text(c['id'])[:4000]}
+Уже собранные нормы (в том числе из библиотеки — их не ищи заново): {case_norms_text(c['id'])[:4000]}
+{('Чего не хватает в библиотеке: ' + todo['need']) if todo.get('need') else ''}
 JSON:
 {{"say": "реплика Детектива",
  "norms": [{{"act": "акт", "article": "статья", "jurisdiction": "ЕС|США|Великобритания|Россия|ИМО|…", "applies_to": "к кому и чему", "rule": "что запрещено/разрешено/требуется",
@@ -914,7 +934,15 @@ def step_model(c, plan):
         graph_gaps(c, plan)
         return save_plan(c, plan, "field")
     err = todo.get("error")
+    if "template" not in todo:
+        t = ajlib.template_for(c["id"], todo["name"], todo["question"])
+        todo["template"] = t["id"] if t else None
+        if t:
+            log(c["id"], "detective", "say", f"Для модели «{todo['name']}» беру за основу посчитанную модель «{t['name']}» из прошлого дела — адаптирую, а не пишу с нуля.",
+                {"tool_id": t["id"]})
+    tpl = db.one("SELECT * FROM aj_tools WHERE id=?", (todo["template"],)) if todo.get("template") else None
     task = model_task(c, plan, todo["name"], todo["question"],
+                      (ajlib.template_text(tpl) + "\n\n" if tpl else "") +
                       "Опирайся на свои заметки и нормы права ниже. Каждое число в параметрах — из заметки или нормы (укажи, откуда) или явное допущение с обоснованием. Новостей ещё не читали."
                       + (("\nПрошлый запуск упал с ошибкой — исправь: " + err[:1500]) if err else ""))
     out, _ = llm(c["id"], "detective", task, web=False, effort="medium", max_out=24000, want_code=True)
@@ -925,6 +953,8 @@ def step_model(c, plan):
         code = "import json\n" + code
     res, files = run_code(code)
     tid, ok, result = save_tool(c, out, todo["name"], code, res, files)
+    if todo.get("template"):
+        db.run("UPDATE aj_tools SET template_of=? WHERE id=?", (todo["template"], tid))
     log(c["id"], "detective", "say", out.get("say") or f"Собираю модель «{todo['name']}».")
     if ok:
         todo.update(status="done", tool_id=tid, claims=[{"claim": str(x.get("claim"))[:300], "actor": str(x.get("actor") or "")[:120], "test": str(x.get("test") or "")[:300]}
@@ -1087,6 +1117,15 @@ JSON:
 
 
 def step_field(c, plan):
+    if not plan.get("lib_ev"):
+        plan["lib_ev"] = True
+        fresh, old = ajlib.evidence_for(c["id"], plan)
+        if fresh or old:
+            n = ajlib.adopt_evidence(c["id"], fresh)
+            plan["stale"] = ajlib.stale_text(old)
+            log(c["id"], "journalist", "evidence", f"Из прошлых дел взято свежих подтверждённых улик: {n}."
+                + (f" Устарело {len(old)} — перепроверю их первыми." if old else ""), {"reused": n, "stale": len(old)})
+            return save_plan(c, plan)
     todo = next((x for x in plan["field"] if x["status"] == "todo"), None)
     if not todo:
         plan["recalc"] = [{"tool_id": m["tool_id"], "name": m["name"], "status": "todo"} for m in plan.get("models", []) if m.get("status") == "done" and m.get("tool_id")]
@@ -1105,6 +1144,7 @@ def step_field(c, plan):
 Правовые рамки: {case_norms_text(c['id'])[:3000]}
 Что уже проверено в реальности: {case_reality_text(plan)[:3000]}
 
+{('УСТАРЕЛО В БИБЛИОТЕКЕ УЛИК — проверь, что изменилось, если это касается направления:' + chr(10) + plan['stale']) if plan.get('stale') else ''}
 Теперь твой выход: поле. Направление: «{todo['query']}» — {todo['why']}
 Ищи отчётность, официальные заявления, новости профильных СМИ, опубликованные утечки, оценки аналитиков, данные об объектах. Ищи то, что меняет картину в горизонте прогноза: запреты, вступающие в силу, новые суда и терминалы, перенаправление потоков.
 Для каждой улики — что именно утверждается (с числом, если есть), о каком ТОЧНО юрлице или проекте (не «группа», если источник говорит про один проект), кто сообщил, когда и прямая ссылка, плюс короткая цитата, где этот участник назван. Ищи и подтверждение, и опровержение своих ожиданий. Люди — только в публичной роли.
