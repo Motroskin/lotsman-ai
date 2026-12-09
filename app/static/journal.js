@@ -3,9 +3,9 @@
    Своя память и свой бюджет; с остальным Лоцманом не связана. Читают все, заказывает администратор. */
 
 const AJ = { timer: 0, last: 0 };
-const AJ_PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "ceo", "forecast", "write", "review", "done"];
+const AJ_PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "ceo", "forecast", "write", "review", "art", "done"];
 const AJ_PH = { brief: "Постановка", study: "Учёба", law: "Право", model: "Модели", field: "Реальность", recalc: "Пересчёт", check: "Сверка", ceo: "Гендир", forecast: "Прогноз",
-  write: "Текст", review: "Редактура", done: "Выпуск" };
+  write: "Текст", review: "Редактура", art: "Фото", done: "Выпуск" };
 const ajRead = id => "/journal/" + id;
 const ajPlain = t => String(t || "").replace(/\[(факт|расчёт|прогноз|версия)\]\s*/gi, "").replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1").replace(/\*\*/g, "");
 const AJ_WHO = { detective: ["Детектив", "Д"], journalist: ["Журналист", "Ж"], eva: ["Ева", "Е"], system: ["Редакция", "·"] };
@@ -144,7 +144,7 @@ const AJ_ROLE = {
   detective: "Модель мира: основы, право, расчёт на реальных данных. На время дела — «гендиректор» объекта: решает, как бы поступил при санкциях.",
   journalist: "Проверка реальности: есть ли уже то, что вывела модель, кто под санкциями. Прогнозы со стороны и текст выпуска.",
 };
-const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", field: "journalist", recalc: "detective", check: "detective", ceo: "detective", forecast: "journalist", write: "journalist", review: "eva" };
+const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", field: "journalist", recalc: "detective", check: "detective", ceo: "detective", forecast: "journalist", write: "journalist", review: "eva", art: "eva" };
 const ajLead = (c, P) => c.phase === "ceo" && (P || {}).ceo ? "journalist" : c.phase === "forecast" && (P || {}).fq_revised && !(P || {}).fc_model_done ? "detective"
   : c.phase === "forecast" && (P || {}).fc_model_done && !(P || {}).fc_critic ? "eva" : AJ_LEAD[c.phase];
 
@@ -173,6 +173,7 @@ function ajDoing(agent, c, P) {
       ? { journalist: "Делает точные прогнозы: где перевалки, сколько судов, когда", detective: "Отдал прогнозную модель, смотрит за цифрами", eva: "Следит, чтобы у прогноза были диапазон, вероятность и срок" }
       : { detective: "Считает прогнозную модель: Монте-Карло по диапазонам", journalist: "Ждёт расчёт, чтобы поставить прогнозы", eva: "Следит, чтобы входы были из заметок и улик" },
     write: { journalist: "Пишет выпуск", detective: "Передал расчёты Журналисту", eva: "Готовит чек-лист редактуры" },
+    art: { eva: "Подбирает фото со свободной лицензией: порты, суда, заводы, карты", detective: "Выпуск сдан", journalist: "Выпуск сдан" },
     review: { eva: "Проверяет выпуск по чек-листу", detective: "Ждёт решения Евы", journalist: "Ждёт решения Евы" },
   };
   return { t: (map[ph] || {})[agent] || "", on: lead };
