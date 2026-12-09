@@ -113,3 +113,12 @@ def test_article_facts_checked_and_downgraded(admin, pages, monkeypatch):
     page = admin.get(f"/journal/{iid}").text
     assert "Как мы проверяли факты" in page and "о другом участнике" in page and "переведены в версии" in page
     assert any(i["id"] == iid and i["trust"] is not None for i in admin.get("/api/aj").json()["issues"])
+
+
+def test_subject_aliases_from_graph(admin):
+    from app import ajgraph
+    ajgraph.upsert("company", "Ямал СПГ", None, aliases=["Yamal LNG", "ОАО «Ямал СПГ»"])
+    names = [n.lower() for n in ajtrust.subject_names("Ямал СПГ")]
+    assert any("yamal" in n for n in names)
+    nm, at = ajtrust.find_subject(ajtrust.norm("Shipments by Yamal LNG resumed"), ajtrust.subject_names("Ямал СПГ"))
+    assert nm and at >= 0

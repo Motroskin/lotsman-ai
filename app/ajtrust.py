@@ -226,7 +226,7 @@ def subject_names(subject):
         n = ajgraph.find(subject) if subject else None
         if n:
             names.append(n["name"])
-            names += [a["alias"] for a in db.q("SELECT alias FROM aj_aliases WHERE node_id=?", (n["id"],))]
+            names += [a["norm"] for a in db.q("SELECT norm FROM aj_aliases WHERE node_id=?", (n["id"],))]
     except Exception:  # noqa: BLE001 — картотека не обязательна для проверки
         pass
     seen, out = set(), []

@@ -1101,7 +1101,7 @@ def subject_of(case_id, claim):
     best = ""
     for r in db.q("SELECT n.id, n.name FROM aj_nodes n JOIN aj_node_cases nc ON nc.node_id=n.id WHERE nc.case_id=? "
                   "AND n.type IN ('company','asset','facility','vessel')", (case_id,)):
-        names = [r["name"]] + [a["alias"] for a in db.q("SELECT alias FROM aj_aliases WHERE node_id=?", (r["id"],))]
+        names = [r["name"]] + [a["norm"] for a in db.q("SELECT norm FROM aj_aliases WHERE node_id=?", (r["id"],))]
         hit, _ = ajtrust.find_subject(tn, [x for x in names if len(x) >= 3])
         if hit and len(r["name"]) > len(best):
             best = r["name"]
