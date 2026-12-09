@@ -824,9 +824,11 @@ def field_reality(c, plan, todo):
 
 Твоя работа — проверить РЕАЛЬНОСТЬ. Модель — это то, как мир должен работать; ты выясняешь, как он работает. Возможно, это уже существует и общеизвестно: перевалочный комплекс работает с такого-то года, суда уже заказаны, маршрут уже используется, запрет уже действует. Ищи официальные сообщения операторов и портов, реестры, отчёты, отраслевые СМИ, данные отслеживания судов в публикациях.
 Для каждого утверждения — статус: {' | '.join(REALITY)}; что найдено (с числами, названиями объектов и датами); с какого времени; ссылка. «Не удалось проверить» — честный ответ, но сначала поищи.
+Если объект существует (терминал, плавучее хранилище, суда, маршрут) — кто им владеет или управляет и нет ли этого оператора в санкционных списках: физически возможное может быть закрыто санкциями для части участников.
 JSON:
 {{"say": "реплика Журналиста",
- "checks": [{{"n": 1, "status": "…", "found": "что именно существует или опровергает", "since": "с какой даты", "source_url": "https://...", "source_name": "кто", "date": "дата публикации"}}]}}"""
+ "checks": [{{"n": 1, "status": "…", "found": "что именно существует или опровергает", "since": "с какой даты", "operator": "кто владеет или управляет объектом",
+   "operator_sanctions": "санкционный статус оператора с датой или «не найдено»", "source_url": "https://...", "source_name": "кто", "date": "дата публикации"}}]}}"""
     out, urls = llm(c["id"], "journalist", task, web=True, effort="medium")
     res, new_ids = [], []
     for x in out.get("checks") or []:
@@ -842,7 +844,14 @@ JSON:
         if not url and st != "не удалось проверить":
             st = "не удалось проверить"        # без найденной ссылки реальность не подтверждена
         row = {"claim": todo["claims"][k]["claim"], "tool_id": todo.get("tool_id"), "status": st, "found": str(x.get("found") or "")[:600],
-               "since": str(x.get("since") or "")[:40], "url": url}
+               "since": str(x.get("since") or "")[:40], "url": url, "operator": str(x.get("operator") or "")[:160],
+               "operator_sanctions": str(x.get("operator_sanctions") or "")[:300]}
+        if row["operator"] and st in ("уже есть", "объявлено или строится"):
+            row["found"] = (row["found"] + f" Оператор: {row['operator']}." + (f" Санкции: {row['operator_sanctions']}." if row["operator_sanctions"] else ""))[:800]
+            # оператор существующего объекта — в санкционную проверку, если она ещё впереди
+            sq = next((f for f in plan.get("field", []) if f.get("type") == "sanctions" and f["status"] == "todo"), None)
+            if sq and len(sq["entities"]) < 8 and norm_topic(row["operator"]) not in {norm_topic(e) for e in sq["entities"]}:
+                sq["entities"].append(row["operator"])
         res.append(row)
         if url:
             new_ids.append(add_evidence(c, f"Проверка реальности: «{row['claim']}» — {st}. {row['found']}", url, x.get("source_name"), x.get("date"), "reality",
