@@ -3,8 +3,8 @@
    Своя память и свой бюджет; с остальным Лоцманом не связана. Читают все, заказывает администратор. */
 
 const AJ = { timer: 0, last: 0 };
-const AJ_PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "forecast", "write", "review", "done"];
-const AJ_PH = { brief: "Постановка", study: "Учёба", law: "Право", model: "Модели", field: "Реальность", recalc: "Пересчёт", check: "Сверка", forecast: "Прогноз",
+const AJ_PHASES = ["brief", "study", "law", "model", "field", "recalc", "check", "ceo", "forecast", "write", "review", "done"];
+const AJ_PH = { brief: "Постановка", study: "Учёба", law: "Право", model: "Модели", field: "Реальность", recalc: "Пересчёт", check: "Сверка", ceo: "Гендир", forecast: "Прогноз",
   write: "Текст", review: "Редактура", done: "Выпуск" };
 const ajRead = id => "/journal/" + id;
 const ajPlain = t => String(t || "").replace(/\[(факт|расчёт|прогноз|версия)\]\s*/gi, "").replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1").replace(/\*\*/g, "");
@@ -141,11 +141,11 @@ function ajCaseCard(c) {
 /* ---------- дело: редакция за работой ---------- */
 const AJ_ROLE = {
   eva: "Метод: план, порядок изучения, проверка. Пускает в новости только после моделей.",
-  detective: "Модель мира: основы, право (санкции, запреты, лицензии), расчёт. Перестраивает модели на реальных данных.",
+  detective: "Модель мира: основы, право, расчёт на реальных данных. На время дела — «гендиректор» объекта: решает, как бы поступил при санкциях.",
   journalist: "Проверка реальности: есть ли уже то, что вывела модель, кто под санкциями. Прогнозы со стороны и текст выпуска.",
 };
-const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", field: "journalist", recalc: "detective", check: "detective", forecast: "journalist", write: "journalist", review: "eva" };
-const ajLead = (c, P) => c.phase === "forecast" && (P || {}).fq_revised && !(P || {}).fc_model_done ? "detective"
+const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", field: "journalist", recalc: "detective", check: "detective", ceo: "detective", forecast: "journalist", write: "journalist", review: "eva" };
+const ajLead = (c, P) => c.phase === "ceo" && (P || {}).ceo ? "journalist" : c.phase === "forecast" && (P || {}).fq_revised && !(P || {}).fc_model_done ? "detective"
   : c.phase === "forecast" && (P || {}).fc_model_done && !(P || {}).fc_critic ? "eva" : AJ_LEAD[c.phase];
 
 function ajDoing(agent, c, P) {
@@ -160,6 +160,8 @@ function ajDoing(agent, c, P) {
       journalist: "Рвётся в поле — Ева не пускает, пока нет модели" },
     law: { detective: todo("law") ? `Читает право: «${todo("law").question}»` : "Сводит правовые рамки", eva: "Следит, чтобы нормы были из первоисточников",
       journalist: "Ждёт: сначала право и модели" },
+    ceo: P.ceo ? { journalist: "Проверяет, поступает ли компания так, как решил «гендиректор»", detective: `Решил на месте гендиректора: ${P.ceo.decision}`, eva: "Следит, чтобы решение было среди доступных вариантов" }
+      : { detective: "Становится генеральным директором объекта: перебирает варианты с учётом санкций", eva: "Не пустит вариант, закрытый для компании", journalist: "Ждёт решение, чтобы сверить с реальностью" },
     recalc: { detective: todo("recalc") ? `Пересчитывает «${todo("recalc").name}» на реальных данных` : "Досчитывает", eva: "Сравнивает учебную и реальную версии моделей",
       journalist: "Передал Детективу улики и проверку реальности" },
     model: { detective: todo("models") ? `Строит модель «${todo("models").name}»` : "Досчитывает модели", eva: "Ждёт посчитанную модель, чтобы открыть поле",
@@ -299,11 +301,17 @@ async function viewJournalCase(id) {
       P.law ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Право"), ...P.law.map(x => item({ ...x, name: x.question + (x.norms ? ` · норм ${x.norms}` : "") }, "l"))) : null,
       P.models ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Модели"), ...P.models.map(x => item(x, "m"))) : null,
       (P.reality || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Модель и реальность"),
-        ...P.reality.map(r => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + ({ "уже есть": "yes", "объявлено или строится": "soon", "опровергнуто": "no", "нет и не планируется": "no" }[r.status] || "unk") }, r.status),
+        ...P.reality.map(r => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + ({ "уже есть": "yes", "объявлено или строится": "soon", "опровергнуто": "no", "нет и не планируется": "no", "есть, но недоступно участнику": "no" }[r.status] || "unk") }, r.status),
           h("span", {}, r.claim), r.found ? h("small", {}, r.found) : null, r.url ? h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, "источник") : null))) : null,
       (P.sanctions || []).filter(x => x.listed === "да").length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Санкции"),
         ...P.sanctions.filter(x => x.listed === "да").map(x => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-no" }, x.jurisdiction || "санкции"),
           h("span", {}, x.entity + (x.list ? " · " + x.list : "")), x.since ? h("small", {}, "с " + x.since) : null, x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, "первоисточник") : null))) : null,
+      P.ceo ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "На месте гендиректора"),
+        P.ceo.situation ? h("p", { class: "aj-ceo-sit" }, P.ceo.situation) : null,
+        ...(P.ceo.options || []).map(o => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + (o.feasible ? (o.name === P.ceo.decision ? "yes" : "unk") : "no") }, o.feasible ? (o.name === P.ceo.decision ? "выбран" : "доступен") : "закрыт"),
+          h("span", {}, o.name), o.effect ? h("small", {}, o.effect) : null, (o.blocked_by || []).length ? h("small", {}, "Закрыт: " + o.blocked_by.join("; ")) : null)),
+        ...(P.ceo_check || []).map(x => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + (x.status.startsWith("уже") ? "yes" : x.status.startsWith("готов") ? "soon" : x.status.startsWith("поступ") ? "no" : "unk") }, x.status),
+          h("span", {}, x.action), x.found ? h("small", {}, x.found) : null, x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, "источник") : null))) : null,
       (P.recalc || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Пересчёт на данных"),
         ...P.recalc.map(x => item({ ...x, tool_id: x.new_tool_id }, "m"))) : null,
       P.field ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Поле"), ...P.field.map(x => item(x, "f")),

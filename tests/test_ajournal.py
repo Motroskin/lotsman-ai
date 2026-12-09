@@ -53,11 +53,25 @@ def fake_factory(calls):
                  "effective_from": "2027-01-01", "source_url": LAW},
                 {"act": "Выдуманный закон", "rule": "что-то", "source_url": "https://made-up.example/law"}]}, {ajournal._clean_url(LAW): "EUR-Lex"}
         if "проверить РЕАЛЬНОСТЬ" in task:
-            return {"say": "Проверяю.", "checks": [{"n": 1, "status": "уже есть", "found": "Перевалочный комплекс работает с 2023 года", "since": "2023", "source_url": PORT, "source_name": "Порт"},
+            return {"say": "Проверяю.", "checks": [{"n": 1, "status": "уже есть", "found": "Перевалочный комплекс работает с 2023 года", "since": "2023", "source_url": PORT, "source_name": "Порт",
+                                                    "object": "Хранилище Север", "operator": "Оператор Перевалки", "operator_sanctions": "SDN с 2023",
+                                                    "used_by": ["Соседний проект"], "available_to_actor": "нет", "why": "оператор под санкциями, участник им не пользуется",
+                                                    "quote": "хранилище обслуживает соседний проект"},
                                                     {"n": 2, "status": "уже есть", "found": "без ссылки", "source_url": "https://made-up.example/p"}]}, {ajournal._clean_url(PORT): "Порт"}
         if "Проверь санкционный статус" in task:
             return {"say": "Списки.", "entities": [{"entity": "Компания Альфа", "jurisdiction": "США", "listed": "да", "list": "SDN", "since": "2023-11-02",
                                                     "details": "блокировка", "source_url": OFAC}]}, {ajournal._clean_url(OFAC): "OFAC"}
+        if "ты — генеральный директор" in task:
+            assert "недоступно участнику" in task, "гендиректор видит, что хранилище закрыто"
+            redo = "Ева вернула решение" in task
+            return {"say": "На месте гендиректора.", "situation": "Европа закрывается с 2027 года.",
+                    "options": [{"name": "Перевалка через хранилище Север", "feasible": True, "blocked_by": ["E… оператор под санкциями"], "effect": "+9 млн т"},
+                                {"name": "Перегрузка с судна на судно", "feasible": True, "effect": "+6 млн т"},
+                                {"name": "Ничего не менять", "feasible": True, "effect": "−14 млн т"}],
+                    "decision": "Перегрузка с судна на судно" if redo else "Перевалка через хранилище Север", "why": "доступно",
+                    "actions": [{"what": "Зафрахтовать обычные газовозы", "when": "2027", "signal": "фрахт"}]}, {}
+        if "поставив себя на место генерального директора" in task:
+            return {"say": "Смотрю.", "checks": [{"n": 1, "status": "уже делает", "found": "фрахтует суда", "source_url": NEWS, "source_name": "Новости"}]}, {ajournal._clean_url(NEWS): "Новости"}
         if "Пересмотри вопросы для прогноза" in task:
             return {"say": "Уточняю.", "questions": ["Сколько судов понадобится в 2027 году", "Будут ли перевалки в 2027 году"]}, {}
         if "критик прогнозной модели" in task:
@@ -149,7 +163,15 @@ def test_full_case_follows_method(users, admin, monkeypatch):
     assert any(x["name"] == "Газовоз" and x["status"] == "done" for x in plan["concepts"])
     # улика без ссылки отброшена; чужие ссылки вырезаны из текста
     assert not db.one("SELECT 1 FROM aj_evidence WHERE source_url LIKE '%rumor%'") and not db.one("SELECT 1 FROM aj_evidence WHERE source_url LIKE '%made-up%'")
-    assert any(r["status"] == "уже есть" and r["url"] == PORT for r in plan["reality"]) and any(r["status"] == "не удалось проверить" for r in plan["reality"])
+    assert any(r["status"] == "есть, но недоступно участнику" and r["url"] == PORT for r in plan["reality"]) and any(r["status"] == "не удалось проверить" for r in plan["reality"])
+    # гендиректор: закрытый вариант не принимается, решение — среди доступных, сверено с реальностью
+    assert plan["ceo"]["decision"] == "Перегрузка с судна на судно" and plan["ceo_redo"]
+    assert not next(o for o in plan["ceo"]["options"] if o["name"].startswith("Перевалка"))["feasible"], "вариант с blocked_by закрыт"
+    assert plan["ceo_check"][0]["status"] == "уже делает"
+    from app import ajgraph
+    alpha = ajgraph.find("Компания Альфа")
+    assert json.loads(db.one("SELECT props FROM aj_nodes WHERE id=?", (alpha["id"],))["props"])["sanctions"][0]["jurisdiction"] == "США"
+    assert db.one("SELECT subject FROM aj_evidence WHERE kind='sanctions' AND case_id=?", (cid,))["subject"] == "Компания Альфа"
     assert plan["sanctions"][0]["listed"] == "да" and db.one("SELECT 1 FROM aj_evidence WHERE kind='sanctions'")
     issue = users["sea"].get(f"/api/aj/issues/{plan['issue_id']}").json()
     assert NEWS in issue["body"] and "fake.example" not in issue["body"]

@@ -66,6 +66,8 @@ RELATIONS = {
     "sells_to": {"label": "продаёт", "dom": {"company", "asset"}, "rng": {"company", "market"}},
     "located_in": {"label": "находится в", "dom": {"company", "asset", "facility", "route", "event", "market"}, "rng": {"region"}},
     "uses": {"label": "использует", "dom": {"company", "asset", "facility", "vessel"}, "rng": {"technology"}},
+    # Только если источник прямо говорит, что ИМЕННО этот участник пользовался объектом. Принадлежность группе — не доступ.
+    "uses_infra": {"label": "фактически пользуется", "dom": {"company", "asset", "vessel"}, "rng": {"facility", "route", "vessel"}},
     "constrained_by": {"label": "ограничено", "dom": ENT, "rng": {"regulation", "event", "concept", "region", "technology"}},
     "affects": {"label": "влияет на", "dom": {"event", "regulation"}, "rng": ENT},
     "role_in": {"label": "роль в", "dom": {"person"}, "rng": {"company", "asset", "regulation", "event"}},
@@ -91,6 +93,7 @@ CQ = {
         ("Что производит?", {"produces"}, None, 1, "продукция объём производства"),
         ("Какими активами и объектами владеет или управляет?", {"owns", "operates"}, {"asset", "facility"}, 1, "активы проекты заводы терминалы"),
         ("Как вывозит продукцию: маршруты и узлы?", {"ships_via", "transships_at", "connects"}, None, 1, "маршрут вывоза перевалка терминал"),
+        ("Какими объектами фактически пользуется (а не просто существуют рядом)?", {"uses_infra"}, None, 1, "перевалка с судна на судно хранилище терминал фактически"),
         ("Каким флотом?", {"operates", "owns", "serves", "transships_at"}, {"vessel"}, 1, "флот суда танкеры фрахт"),
         ("Кому продаёт?", {"sells_to"}, None, 1, "покупатели контракты поставки"),
         ("Что её ограничивает?", {"constrained_by", "affects"}, None, 1, "санкции ограничения ледовая навигация"),
@@ -101,6 +104,7 @@ CQ = {
         ("Кто владеет и управляет?", {"owns", "operates"}, {"company"}, 1, "владелец оператор доли"),
         ("Что производит?", {"produces"}, None, 1, "продукция мощность"),
         ("Как вывозит?", {"ships_via", "transships_at", "connects"}, None, 1, "вывоз маршрут терминал"),
+        ("Какими объектами фактически пользуется?", {"uses_infra"}, None, 1, "перевалка хранилище терминал фактически"),
         ("Где находится?", {"located_in"}, None, 1, "расположение"),
         ("Ключевые числа?", {"has_metric"}, None, 2, "мощность объём млн тонн"),
         ("Что ограничивает?", {"constrained_by", "affects"}, None, 1, "ограничения санкции лёд"),
@@ -291,6 +295,46 @@ def metric(entity_id, mname, value, unit, prov, case_id=None, year=""):
     return mid
 
 
+def set_sanctions(entity_id, rec):
+    """Санкционный статус — свойство юрлица (не группы): список записей {jurisdiction, list, since, url}."""
+    row = db.one("SELECT props FROM aj_nodes WHERE id=?", (entity_id,))
+    if not row:
+        return
+    p = json.loads(row["props"] or "{}")
+    lst = p.setdefault("sanctions", [])
+    key = (rec.get("jurisdiction"), rec.get("list"))
+    if key not in {(x.get("jurisdiction"), x.get("list")) for x in lst}:
+        lst.append({k: rec.get(k) for k in ("jurisdiction", "list", "since", "url")})
+        db.run("UPDATE aj_nodes SET props=?, updated_at=? WHERE id=?", (json.dumps(p, ensure_ascii=False), time.time(), entity_id))
+
+
+def access_text(ids):
+    """Юрлица и доступ: санкции по каждому юрлицу, владельцы объектов, кто фактически ими пользуется."""
+    if not ids:
+        return ""
+    ph = ",".join("?" * len(ids))
+    nodes = {r["id"]: r for r in db.q(f"SELECT id,name,type,props FROM aj_nodes WHERE id IN ({ph}) AND type IN ('company','asset','facility','vessel')", tuple(ids))}
+    if not nodes:
+        return ""
+    sanc = []
+    for n in nodes.values():
+        sx = json.loads(n["props"] or "{}").get("sanctions") or []
+        if sx:
+            sanc.append(f"- {n['name']}: " + "; ".join(f"{x.get('jurisdiction') or ''} {x.get('list') or ''} с {x.get('since') or '?'}" for x in sx))
+    nid = list(nodes)
+    ph2 = ",".join("?" * len(nid))
+    own = db.q(f"SELECT a.name an, b.name bn, e.rel FROM aj_edges e JOIN aj_nodes a ON a.id=e.src JOIN aj_nodes b ON b.id=e.dst "
+               f"WHERE e.rel IN ('owns','operates','uses_infra') AND b.id IN ({ph2}) AND b.type IN ('facility','vessel','route')", tuple(nid))
+    owners = [f"- {r['bn']}: {RELATIONS[r['rel']]['label']} — {r['an']}" for r in own]
+    out = ("ЮРЛИЦА ПОД САНКЦИЯМИ (статус — свойство юрлица, не группы):\n" + "\n".join(sanc[:30]) + "\n") if sanc else ""
+    if owners:
+        out += "ОБЪЕКТЫ: КТО ВЛАДЕЕТ, УПРАВЛЯЕТ И ФАКТИЧЕСКИ ПОЛЬЗУЕТСЯ:\n" + "\n".join(owners[:40]) + "\n"
+    if out:
+        out += ("ПРАВИЛО: объект доступен участнику, только если источник показывает, что этот участник им пользуется, или ничто его не запрещает. "
+                "Принадлежность одной группе — не доступ; объект юрлица под санкциями закрыт для участников, которым эти санкции запрещают с ним работать.\n")
+    return out
+
+
 def _unit_key(u):
     return re.sub(r"\s+", "", (u or "").lower().replace("ё", "е"))
 
@@ -353,6 +397,8 @@ def extract_task(what, text, urls, known=""):
 
 Правила:
 - Только то, что прямо сказано в тексте ниже. Ничего не добавляй от себя.
+- Субъект — точное юрлицо или проект, о котором сказано. Группа компаний — не один участник: материнская компания, её проекты и операторы — разные сущности. Факт об одном не переносится на другое; если в тексте сказано «проект A пользуется хранилищем X», не пиши этого про проект B или про группу.
+- uses_infra («фактически пользуется») — только когда источник прямо говорит, что именно этот участник пользовался объектом. Владение группой объекта — не основание.
 - Имена сущностей — короткие и канонические (как на официальной странице), без кавычек и организационно-правовых форм; варианты написания — в aliases.
 - Люди — только в публичной роли (role_in); частных лиц не включай.
 - У каждой связи и числа source_url — одна из ссылок текста. Если связь опирается на несколько фактов — возьми ссылку главного.
@@ -753,7 +799,7 @@ def context_text(case_id, plan, max_chars=7000):
             continue
         lines.append(f"- {s[0]} ({CLASSES[s[1]]['label'].lower()}) —{RELATIONS[e['rel']]['label']}→ {d[0]} ({CLASSES[d[1]]['label'].lower()})"
                      f" [{', '.join(tags)}{': ' + ', '.join(doms) if doms else ''}; подтверждений {e['n']}]")
-    out = "СВЯЗИ:\n" + "\n".join(lines[:90])
+    out = access_text(ids) + "СВЯЗИ:\n" + "\n".join(lines[:90])
     if metrics:
         out += "\nЧИСЛА:\n" + "\n".join(metrics[:40])
     if tgt:

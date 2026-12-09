@@ -1031,3 +1031,4 @@ html[data-theme=dark] .osm-dark .leaflet-tile{filter:invert(1) grayscale(1) brig
 html[data-theme=dark] .leaflet-control-attribution{background:rgba(28,28,30,.8)!important}
 html[data-theme=dark] .mlabel span{text-shadow:0 0 3px #161617,0 0 6px #161617}
 html[data-theme=dark] .vmark .vname{text-shadow:0 0 3px #161617,0 0 6px #161617}
+.aj-ceo-sit{font-size:13.5px;color:var(--ink-2);margin:0 0 6px}
