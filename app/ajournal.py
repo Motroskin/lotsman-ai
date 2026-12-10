@@ -1950,8 +1950,9 @@ def tick():
         try:
             if graph_backfill():
                 return True
-        except Stop:
-            pass
+        except Stop as e:
+            engine_state("stopped", str(e))          # причина остановки видна на главной журнала
+            return False
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         engine_state("idle", "Ждём заказа")
