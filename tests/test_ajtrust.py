@@ -123,3 +123,23 @@ def test_subject_aliases_from_graph(admin):
     assert any("yamal" in n for n in names)
     nm, at = ajtrust.find_subject(ajtrust.norm("Shipments by Yamal LNG resumed"), ajtrust.subject_names("Ямал СПГ"))
     assert nm and at >= 0
+
+
+def test_latin_names_and_unlinked_facts(admin, pages, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ajournal, "llm", fake_llm(calls))
+    assert ajtrust.find_subject(ajtrust.norm("PJSC Novatek and Yamal LNG said"), ajtrust.subject_names("ПАО «НОВАТЭК»"))[0]
+    a, b = list(PAGES)
+    cid = make_case({})
+    c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
+    eid = ajournal.add_evidence(c, "Ямал СПГ произвёл 19,6 млн т", b, "СМИ", "2025", "media", "high", subject="Ямал СПГ")
+    db.run("INSERT INTO aj_norms(case_id,act,article,jurisdiction,applies_to,rule,source_url,official,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+           (cid, "Регламент 833/2014", "ст. 3", "ЕС", "СПГ", "запрет перевалки", "https://closed.example/eur", 1, time.time()))
+    body = (f"«Ямал СПГ» произвёл 19,6 млн т в 2025 году [факт] (E{eid}). Перевалка в ЕС запрещена Регламентом 833/2014 [факт]. "
+            "Флот Ямала насчитывает пятнадцать судов ледового класса [факт].\n")
+    rep = ajtrust.check_article(cid, body, ajournal.llm, subject_of=lambda cl: "Ямал СПГ", resolve=ajournal.fact_sources(cid))
+    v = [f["verdict"] for f in rep["facts"]]
+    assert v == ["ok", "closed", "nosrc"] and len(ajtrust.unsourced(rep)) == 1
+    old = {"facts": [{"claim": rep["facts"][0]["claim"], "downgraded": True}]}
+    back, n = ajtrust.reaudit_body(body.replace("2025 году [факт]", "2025 году [версия]"), old)
+    assert n == 1 and back == body

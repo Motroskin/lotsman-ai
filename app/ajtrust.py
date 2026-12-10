@@ -28,7 +28,7 @@ CACHE_S = 7 * 86400
 MAX_BYTES = 6_000_000
 PASS, WEAK = 0.75, 0.45          # ≥ PASS — подтверждено; ≥ WEAK — частично; ниже — не идёт в текст как факт
 VERDICTS = {"ok": "подтверждено", "part": "частично", "fail": "не подтверждено", "other": "о другом участнике",
-            "contra": "опровергнуто", "closed": "нет доступа к источнику"}
+            "contra": "опровергнуто", "closed": "нет доступа к источнику", "nosrc": "без источника"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS aj_pages (
@@ -218,6 +218,23 @@ def _stem_rx(name):
     return re.compile(r"(?<![\w])" + r"[\W_]{1,3}".join(parts), re.I)
 
 
+LEGAL = re.compile(r"\b(пао|оао|ооо|зао|ао|нао|ано|фгуп|гк|pjsc|ojsc|cjsc|jsc|llc|ltd|limited|inc|plc|gmbh|ag|sa|группа|группы|компания|компании|проект|проекта)\b\.?", re.I)
+TR = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя", ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "kh", "ts",
+                                                     "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"]))
+WORDS = {"спг": "lng", "арктик": "arctic", "арктическая": "arctic", "перевалка": "transshipment", "газ": "gas", "нефть": "oil", "флот": "fleet",
+         "морской": "marine", "порт": "port", "терминал": "terminal", "балтийский": "baltic", "усть-луга": "ust-luga"}
+
+
+def variants(name):
+    """Другие написания имени: без организационно-правовой формы, латиницей, с переводом отраслевых слов (СПГ → LNG)."""
+    base = re.sub(r"\s+", " ", LEGAL.sub(" ", norm(name))).strip(" -")
+    out = [base] if base else []
+    if re.search(r"[а-я]", base):
+        en = " ".join(WORDS.get(w, "".join(TR.get(ch, ch) for ch in w)) for w in base.split())
+        out.append(en)
+    return [x for x in out if len(x) >= 3]
+
+
 def subject_names(subject):
     """Имя участника и его другие имена из картотеки (англ. название, юрлицо)."""
     names = [subject] if subject else []
@@ -229,13 +246,14 @@ def subject_names(subject):
             names += [a["norm"] for a in db.q("SELECT norm FROM aj_aliases WHERE node_id=?", (n["id"],))]
     except Exception:  # noqa: BLE001 — картотека не обязательна для проверки
         pass
+    names += [v for x in list(names) for v in variants(x)]
     seen, out = set(), []
     for x in names:
         k = norm(x).strip()
         if k and len(k) >= 2 and k not in seen:
             seen.add(k)
             out.append(x)
-    return out[:8]
+    return out[:14]
 
 
 def find_subject(text_n, names):
@@ -308,8 +326,11 @@ def code_check(claim, subject, quote, pg):
             m = re.search(re.escape(w[:6]), tn)
             if m:
                 anchors.append(m.start())
+    ps = passages(text, anchors)
+    if names and not hit_name:           # имени не нашли — покажем Еве заголовок и начало: там обычно сказано, о ком текст
+        ps = (f"[Заголовок: {pg.get('title') or ''}] " + re.sub(r"\s+", " ", text[:500]) + " … " + ps)[:4200]
     return {"names": names, "subject_found": bool(hit_name) if names else None, "nums": nums, "nums_found": found_nums,
-            "quote_ratio": round(qr, 2) if quote else None, "passages": passages(text, anchors)}
+            "quote_ratio": round(qr, 2) if quote else None, "passages": ps}
 
 
 # ---------- оценка ----------
@@ -330,12 +351,12 @@ def score(cc, ent):
     v = ent.get("verdict")
     if v == "contra":
         return 0.05, "contra", notes
-    if ent.get("about") is False or (cc.get("subject_found") is False and v != "ok"):
+    if ent.get("about") is False:          # «о другом участнике» — только если это прямо видно из текста
         return 0.25, "other", notes
     s = {"ok": 0.85, "part": 0.55, "fail": 0.2}.get(v, 0.2)
+    if cc.get("subject_found") is False:       # имя могло быть написано иначе — штраф, а не приговор
+        s -= 0.1
     if v == "ok":
-        if cc.get("subject_found") is False:
-            s -= 0.15
         if cc["nums"]:
             share = len(cc["nums_found"]) / len(cc["nums"])
             s += 0.1 if share == 1 else (-0.25 if share < 0.5 else -0.05)
@@ -350,7 +371,7 @@ def score(cc, ent):
 ENT_TASK = """Ты проверяешь утверждения по тексту источника. Не используй свои знания и поиск — только приведённые куски страницы.
 Для каждого утверждения ответь:
 - verdict: ok — утверждение прямо следует из текста; part — следует частично (нет части чисел, другой период, другая единица); fail — в тексте этого нет; contra — текст говорит обратное;
-- about: true, если текст говорит именно об указанном участнике (юрлице, проекте), false — если о другом участнике, хотя бы и той же группы (соседний проект, материнская компания, оператор). Если участник не указан — true;
+- about: true, если текст говорит именно об указанном участнике (юрлице, проекте) — под любым его названием, на любом языке (НОВАТЭК = Novatek, Ямал СПГ = Yamal LNG); false — только если текст прямо о другом участнике, хотя бы и той же группы (соседний проект, материнская компания, оператор), а об указанном не говорит. Если участник не указан или по куску не понять — true;
 - quote: дословная короткая цитата из куска (до 200 знаков), на которой держится ответ, или пусто;
 - why: одна фраза.
 Утверждения:
@@ -485,7 +506,7 @@ LABEL = re.compile(r"\[(факт|расчёт|расчет|прогноз|вер
 SENT = re.compile(r".+?(?:[.!?…]+(?=\s+[«\"(\[A-ZА-ЯЁ0-9—-]|\s*$)|$)")
 
 
-def fact_claims(body, limit=40):
+def fact_claims(body, limit=40, label="факт", unlinked=False):
     """Утверждения с пометкой [факт] и ссылкой: исходный кусок текста (для замены пометки), текст без разметки, ссылки."""
     out = []
     for line in (body or "").split("\n"):
@@ -495,10 +516,10 @@ def fact_claims(body, limit=40):
         prot = LINK.sub(lambda m: links.append(m.group(0)) or f"\x00{len(links) - 1}\x00", line)   # точки в адресах не рвут предложения
         for s in SENT.finditer(prot):
             sent = re.sub(r"\x00(\d+)\x00", lambda m: links[int(m.group(1))], s.group(0))
-            if not re.search(r"\[факт\]", sent, re.I):
+            if not re.search(r"\[" + label + r"\]", sent, re.I):
                 continue
             urls = [u for _, u in LINK.findall(sent)]
-            if not urls:
+            if not urls and not unlinked:
                 continue
             clean = LINK.sub(r"\1", LABEL.sub("", sent))
             clean = re.sub(r"[*_`>|]", " ", clean)
@@ -512,11 +533,14 @@ def fact_claims(body, limit=40):
     return out
 
 
-def check_article(case_id, body, llm, subject_of=None, limit=40):
-    """Сверить [факт]-утверждения выпуска с их ссылками. Возвращает отчёт: список фактов с оценкой и итог."""
-    facts = fact_claims(body, limit)
+def check_article(case_id, body, llm, subject_of=None, limit=40, resolve=None):
+    """Сверить [факт]-утверждения выпуска с их ссылками. Факт без ссылки ищет источник через resolve(текст) — улики [E…]
+    и нормы дела, на которые он ссылается; не нашёл — «без источника». Возвращает отчёт: список фактов с оценкой и итог."""
+    facts = fact_claims(body, limit, unlinked=True)
     items = []
     for i, f in enumerate(facts):
+        if not f["urls"] and resolve:
+            f["urls"] = [u for u in (resolve(f["orig"]) or []) if u][:2]
         for u in f["urls"][:2]:
             items.append({"k": i, "claim": f["claim"], "url": u, "subject": (subject_of or (lambda _c: ""))(f["claim"])})
     checked = check_items(case_id, items, llm) if items else []
@@ -526,6 +550,7 @@ def check_article(case_id, body, llm, subject_of=None, limit=40):
         known = [x for x in mine if x["verdict"] != "closed"]
         best = max(known, key=lambda x: x["trust"] or 0) if known else (mine[0] if mine else None)
         if not best:
+            rows.append({"claim": f["claim"], "url": "", "trust": None, "verdict": "nosrc", "note": "у факта нет ссылки на источник", "quote": "", "orig": f["orig"]})
             continue
         rows.append({"claim": f["claim"], "url": best["url"], "trust": best["trust"], "verdict": best["verdict"], "note": best["note"],
                      "quote": best.get("page_quote") or "", "orig": f["orig"]})
@@ -538,6 +563,10 @@ def article_summary(rows):
         by[r["verdict"]] = by.get(r["verdict"], 0) + 1
     vals = [r["trust"] for r in rows if r["trust"] is not None]
     return {"by": by, "total": len(rows), "score": round(sum(vals) / len(vals), 2) if vals else None}
+
+
+def unsourced(report):
+    return [r for r in report.get("facts", []) if r["verdict"] == "nosrc"]
 
 
 def failed(report):
@@ -555,11 +584,22 @@ def downgrade(body, report):
     return body
 
 
+def reaudit_body(body, old_rep):
+    """Перед повторной сверкой: вернуть [факт] предложениям, которые прошлая сверка перевела в версии."""
+    down = {f["claim"] for f in (old_rep or {}).get("facts", []) if f.get("downgraded")}
+    n = 0
+    for f in fact_claims(body, limit=200, label="версия", unlinked=True):
+        if f["claim"] in down and f["orig"] in body:
+            body = body.replace(f["orig"], re.sub(r"\[версия\]", "[факт]", f["orig"], count=1, flags=re.I), 1)
+            n += 1
+    return body, n
+
+
 def summary_line(rep):
     if not rep or not rep.get("total"):
         return ""
     by = rep["by"]
-    parts = [f"{VERDICTS[k]} {by[k]}" for k in ("ok", "part", "fail", "other", "contra", "closed") if by.get(k)]
+    parts = [f"{VERDICTS[k]} {by[k]}" for k in ("ok", "part", "fail", "other", "contra", "closed", "nosrc") if by.get(k)]
     return (f"Надёжность {rep['score']:.2f}. " if rep.get("score") is not None else "") + f"Сверено с источниками фактов: {rep['total']} — " + ", ".join(parts) + "."
 
 

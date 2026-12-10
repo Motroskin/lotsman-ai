@@ -112,6 +112,16 @@ def init():
                 graph_sync(c["id"], json.loads(c["plan"] or "{}"))
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
+    # разово: сверка v2 (имена латиницей, «о другом участнике» только по прямому тексту) — пересверить спорное
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_trust_v2','true')")
+    if cur.rowcount == 1:
+        db.run("UPDATE aj_evidence SET trust_at=NULL WHERE trust_verdict IN ('other','fail','part') AND trust_note LIKE '%участник на странице не назван%'")
+        for i in db.q("SELECT id, body, trust_report FROM aj_issues WHERE trust_report IS NOT NULL"):
+            try:
+                body, _n = ajtrust.reaudit_body(i["body"], json.loads(i["trust_report"]))
+                db.run("UPDATE aj_issues SET body=?, trust=NULL, trust_report=NULL WHERE id=?", (body, i["id"]))
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
     # разово: реестр противоречий для прошлых дел (без вызовов ИИ; разбирать их будет Детектив в новых делах)
     cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_conflicts_v1','true')")
     if cur.rowcount == 1:
@@ -587,7 +597,7 @@ def graph_backfill():
         i3 = db.one("SELECT id, case_id, body FROM aj_issues WHERE trust_report IS NULL ORDER BY id LIMIT 1")
         if i3:
             engine_state("working", "Ева сверяет факты выпуска с источниками")
-            rep = ajtrust.check_article(i3["case_id"], i3["body"], llm_pure, subject_of=lambda cl: subject_of(i3["case_id"], cl))
+            rep = ajtrust.check_article(i3["case_id"], i3["body"], llm_pure, subject_of=lambda cl: subject_of(i3["case_id"], cl), resolve=fact_sources(i3["case_id"]))
             bad = ajtrust.failed(rep)
             if bad:
                 db.run("UPDATE aj_issues SET body=? WHERE id=?", (ajtrust.downgrade(i3["body"], rep), i3["id"]))
@@ -1221,6 +1231,25 @@ def step_recalc(c, plan):
     save_plan(c, plan)
 
 
+def fact_sources(case_id):
+    """Для факта без ссылки: улики [E…] и нормы дела, на которые он ссылается (по номеру акта: 833/2014, E.O. 14066)."""
+    norms = db.q("SELECT act, article, source_url FROM aj_norms WHERE case_id=?", (case_id,)) if case_id else []
+
+    def resolve(text):
+        out = []
+        for eid in re.findall(r"\bE(\d+)\b", text):
+            e = db.one("SELECT source_url FROM aj_evidence WHERE id=? AND (case_id=? OR ? IS NULL)", (int(eid), case_id, case_id))
+            if e:
+                out.append(e["source_url"])
+        for tok in set(re.findall(r"\b\d{2,5}/\d{4}\b|\b\d{5}\b", text)):
+            for n in norms:
+                if tok in f"{n['act']} {n['article'] or ''}":
+                    out.append(n["source_url"])
+                    break
+        return list(dict.fromkeys(out))
+    return resolve
+
+
 def subject_of(case_id, claim):
     """О каком участнике утверждение: самое длинное имя компании или актива из картотеки дела, найденное в тексте."""
     tn = ajtrust.norm(claim)
@@ -1234,8 +1263,32 @@ def subject_of(case_id, claim):
     return best
 
 
+def restore_trust(c, plan):
+    """Улики, которые раньше не подтвердились, а при повторной сверке подтвердились: вернуть статусы и разбор в картотеку."""
+    done = set(plan.get("trust_applied") or [])
+    if not done:
+        return 0
+    ph = ",".join("?" * len(done))
+    back = [e for e in db.q(f"SELECT * FROM aj_evidence WHERE id IN ({ph}) AND trust_at IS NOT NULL", tuple(done)) if ajtrust.usable(e)]
+    for e in back:
+        u = _clean_url(e["source_url"])
+        for r in plan.get("reality") or []:
+            m = re.match(r"Было «([^»]+)», но источник этого не подтвердил \([^)]*\)\. ?", r.get("found") or "")
+            if m and _clean_url(r.get("url")) == u and r["claim"][:80] in e["claim"]:
+                r["status"], r["found"] = m.group(1), r["found"][m.end():]
+        for x in plan.get("sanctions") or []:
+            if x.get("listed") == "не подтверждено" and _clean_url(x.get("url")) == u and (x.get("details") or "").startswith("Источник не подтвердил запись. "):
+                x["listed"], x["details"] = "да", x["details"][len("Источник не подтвердил запись. "):]
+        db.run("UPDATE aj_evidence SET graph_at=NULL WHERE id=?", (e["id"],))     # картотека разберёт улику заново
+    plan["trust_applied"] = sorted(done - {e["id"] for e in back})
+    if back:
+        log(c["id"], "eva", "trust", f"Повторная сверка: {len(back)} улик всё-таки подтвердились источником — вернула их в факты.")
+    return len(back)
+
+
 def apply_trust(c, plan):
     """Улики, не подтвердившиеся источником: снять их вклад из картотеки и из проверки реальности и санкций."""
+    restore_trust(c, plan)
     done = set(plan.get("trust_applied") or [])
     bad = [e for e in db.q("SELECT * FROM aj_evidence WHERE case_id=? AND trust_at IS NOT NULL", (c["id"],))
            if not ajtrust.usable(e) and e["id"] not in done]
@@ -1738,7 +1791,7 @@ def step_review(c, plan):
     d = plan["draft"]
     h = hashlib.sha1(d["body"].encode()).hexdigest()[:16]
     if plan.get("integrity_for") != h:
-        rep = ajtrust.check_article(c["id"], d["body"], llm_pure, subject_of=lambda cl: subject_of(c["id"], cl))
+        rep = ajtrust.check_article(c["id"], d["body"], llm_pure, subject_of=lambda cl: subject_of(c["id"], cl), resolve=fact_sources(c["id"]))
         plan["integrity"], plan["integrity_for"] = rep, h
         save_plan(c, plan)
         log(c["id"], "eva", "trust", "Выпуск: " + (ajtrust.summary_line(rep) or "фактов со ссылками не нашла."),
@@ -1757,7 +1810,8 @@ def step_review(c, plan):
 JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что исправить"]}}"""
     out, _ = llm(c["id"], "eva", task, web=False, effort="low", max_out=6000)
     src_fixes = [f"Факт «{f['claim'][:160]}» не подтверждается своим источником ({ajtrust.VERDICTS[f['verdict']]}: {f['note'][:160]}) {f['url']} — "
-                 "найди подтверждение среди улик, переделай в [версия] или убери" for f in bad[:8]]
+                 "найди подтверждение среди улик, переделай в [версия] или убери" for f in bad[:8]] + \
+                [f"Факт «{f['claim'][:160]}» без источника — дай ссылку на улику или норму или переделай в [версия]" for f in ajtrust.unsourced(rep)[:6]]
     if (not out.get("ok") or src_fixes) and not plan.get("revised"):
         plan["fixes"] = (src_fixes + [str(x)[:300] for x in (out.get("fixes") or [])])[:14] or ["Проверь пометки и ссылки"]
         plan["revised"] = True

@@ -402,7 +402,8 @@ figure.data{background:#fff;box-shadow:0 0 0 1px var(--line)}
 """
 
 
-TV = {"ok": "подтверждено", "part": "частично", "fail": "не подтверждено", "other": "о другом участнике", "contra": "опровергнуто", "closed": "нет доступа"}
+TV = {"ok": "подтверждено", "part": "частично", "fail": "не подтверждено", "other": "о другом участнике", "contra": "опровергнуто", "closed": "нет доступа",
+      "nosrc": "без источника"}
 
 
 def evidence_marks(i):
@@ -450,7 +451,7 @@ def trust_parts(i):
     down = sum(1 for f in rep.get("facts", []) if f.get("downgraded"))
     sc = rep.get("score")
     cls = "hi" if (sc or 0) >= 0.75 else "mid" if (sc or 0) >= 0.45 else "lo"
-    counts = ", ".join(f"{TV[k]} {by[k]}" for k in ("ok", "part", "closed", "fail", "other", "contra") if by.get(k))
+    counts = ", ".join(f"{TV[k]} {by[k]}" for k in ("ok", "part", "closed", "fail", "other", "contra", "nosrc") if by.get(k))
     strip = (f'<p class="trust {cls}"><b>{"" if sc is None else f"{sc:.2f}".replace(".", ",")}</b> надёжность фактов. '
              f'Каждый [факт] сервер сверил с его источником: открыл страницу, нашёл участника и числа, проверил, следует ли утверждение из текста. '
              f'Фактов: {rep["total"]} — {counts}.' + (f" {down} не подтвердились и переведены в версии." if down else "") + '</p>')
