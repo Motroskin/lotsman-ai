@@ -124,6 +124,16 @@ def init():
                 db.run("UPDATE aj_issues SET body=?, trust=NULL, trust_report=NULL WHERE id=?", (body, i["id"]))
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
+    # разово: сверки, сделанные «только кодом», пока у ключа OpenAI кончился лимит, — пересверить, когда модель снова доступна
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_trust_v3','true')")
+    if cur.rowcount == 1:
+        db.run("UPDATE aj_evidence SET trust_at=NULL WHERE trust_note LIKE '%оценка только кодом%'")
+        for i in db.q("SELECT id, body, trust_report FROM aj_issues WHERE trust_report LIKE '%оценка только кодом%'"):
+            try:
+                body, _n = ajtrust.reaudit_body(i["body"], json.loads(i["trust_report"]))
+                db.run("UPDATE aj_issues SET body=?, trust=NULL, trust_report=NULL WHERE id=?", (body, i["id"]))
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
     # разово: реестр противоречий для прошлых дел (без вызовов ИИ; разбирать их будет Детектив в новых делах)
     cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('aj_conflicts_v1','true')")
     if cur.rowcount == 1:
