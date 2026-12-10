@@ -1908,15 +1908,19 @@ def tick():
             engine_state("stopped", str(e))
             return False
     c = next_case()
-    if not c and not db.get_setting("aj_paused", False):
+    if not c and not db.get_setting("aj_paused", False) and time.time() > (db.get_setting("aj_series_retry_at") or 0):
         try:
             if ajseries.work(llm, log, engine_state):       # серии: найти темы или взять следующую
                 return True
         except Stop as e:
             engine_state("stopped", str(e))
             return False
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — сбой серии не должен крутиться вхолостую: пишем и ждём 15 минут
             traceback.print_exc()
+            db.set_setting("aj_series_retry_at", time.time() + 900)
+            s = db.one("SELECT root_case_id FROM aj_series WHERE status='active' ORDER BY id LIMIT 1")
+            if s:
+                log(s["root_case_id"], "system", "error", f"Серия: сбой при поиске тем — {str(e)[:300]}. Повторю через 15 минут.")
         c = next_case()
     if not c:
         try:
