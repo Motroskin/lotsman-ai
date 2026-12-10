@@ -31,7 +31,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajcalib, ajconflict, ajgraph, ajlearn, ajlib, ajmedia, ajtrust, db
+from . import ajask, ajcalib, ajconflict, ajgraph, ajlearn, ajlib, ajmedia, ajtrust, db
 
 PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт", "verify": "Источники",
@@ -97,6 +97,7 @@ def init():
     ajconflict.init()
     ajcalib.init()
     ajlib.init()
+    ajask.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -1930,6 +1931,10 @@ class DraftIn(BaseModel):
     text: str = Field(min_length=5, max_length=2000)
 
 
+class AskIn(BaseModel):
+    question: str = Field(min_length=5, max_length=1000)
+
+
 class ExamIn(BaseModel):
     model: str = Field(max_length=20)
 
@@ -2163,6 +2168,21 @@ def mount(app, current_user, admin_user):
     @app.get("/api/aj/ontology")
     def aj_ontology(u=Depends(current_user)):
         return ajgraph.ontology()
+
+    @app.get("/api/aj/ask")
+    def aj_asks(u=Depends(current_user)):
+        return {"asks": ajask.recent(u["id"]), "left": max(0, ajask.DAY_LIMIT - ajask.used_today(u["id"])) if u["role"] != "admin" else None}
+
+    @app.post("/api/aj/ask")
+    def aj_ask(b: AskIn, u=Depends(current_user)):
+        if u["role"] != "admin" and ajask.used_today(u["id"]) >= ajask.DAY_LIMIT:
+            raise HTTPException(429, f"Не больше {ajask.DAY_LIMIT} вопросов в сутки")
+        try:
+            return ajask.ask(u["id"], b.question.strip(), llm_pure)
+        except Stop as e:
+            raise HTTPException(409, str(e))
+        except ValueError as e:
+            raise HTTPException(502, str(e))
 
     @app.get("/api/aj/lessons")
     def aj_lessons(u=Depends(current_user)):

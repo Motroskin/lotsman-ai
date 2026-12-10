@@ -90,6 +90,7 @@ async function viewJournal() {
       h("a", { href: "#/journal/notes" }, `Записная книжка · ${d.notes}`),
       h("a", { href: "#/journal/graph" }, `Картотека · ${nf((d.graph || {}).nodes)} сущностей`),
       h("a", { href: "#/journal/lessons" }, "Уроки и экзамен"),
+      h("a", { href: "#/journal/ask" }, "Спросить редакцию"),
       h("span", {}, `Моделей посчитано · ${d.tools}`),
       h("span", { class: "aj-budget", title: "Общий месячный бюджет редакции, отдельный от лимитов платформы" },
         h("span", { class: "bar" }, h("span", { style: `width:${Math.min(100, B.spent / Math.max(B.limit, 0.01) * 100)}%` })),
@@ -121,6 +122,7 @@ function ajOrderBox(d) {
   const B = d.budget;
   let kind = "investigate";
   const ta = h("textarea", { rows: 3, maxlength: 3000, placeholder: "Например: разберите, как устроен бизнес компании «…» — сколько она реально может вывезти и на чём держится её экономика" });
+  ta.value = sessionStorage.getItem("aj_order") || "";
   const seg = h("div", { class: "seg" }, ...[["investigate", "Расследование"], ["outside", "Взгляд извне на нас"]].map(([k, l]) => h("button", { type: "button", class: k === kind ? "on" : "",
     onclick: e => { kind = k; [...seg.children].forEach(b => b.classList.toggle("on", b === e.currentTarget));
       ta.placeholder = k === "outside" ? "Назовите вашу компанию: редакция посмотрит на неё глазами внимательного стороннего аналитика — что можно узнать и посчитать по открытым данным" : "Например: разберите, как устроен бизнес компании «…» — сколько она реально может вывезти и на чём держится её экономика"; } }, l)));
@@ -138,7 +140,7 @@ function ajOrderBox(d) {
       h("span", { class: "grow" }),
       h("button", { class: "btn amber", onclick: async () => {
         if (ta.value.trim().length < 3) return ta.focus();
-        try { const r = await api("/api/aj/cases", { method: "POST", body: { text: ta.value.trim(), kind } }); go("#/journal/case/" + r.id); }
+        try { const r = await api("/api/aj/cases", { method: "POST", body: { text: ta.value.trim(), kind } }); sessionStorage.removeItem("aj_order"); go("#/journal/case/" + r.id); }
         catch (e) { toast(e.message, true); } } }, "Отправить в редакцию")),
     B.paused ? h("p", { class: "note" }, d.admin ? "Редакция на паузе: дела ждут, деньги не тратятся." : "Редакция на паузе: заказ встанет в очередь.") : null);
 }
@@ -422,6 +424,57 @@ async function viewJournalCase(id) {
 async function viewJournalIssue(id) {
   ajStop();
   location.replace(ajRead(id));     // выпуск читается в журнальном формате
+}
+
+/* ---------- спросить редакцию ---------- */
+const AJ_REF = { E: "улика", N: "норма", G: "картотека", F: "прогноз", I: "выпуск", L: "урок", M: "модель" };
+
+function ajAnswer(a) {
+  const refs = a.refs || {};
+  const md = String(a.answer || "").split(/(\[[EFGILMN]\d+\])/).map(part => {
+    const m = part.match(/^\[([EFGILMN]\d+)\]$/);
+    if (!m || !refs[m[1]]) return part;
+    const r = refs[m[1]];
+    return h("a", { class: "aj-ref k-" + m[1][0], href: r.href, title: `${r.kind}: ${r.title}`, ...(/^https?:/.test(r.href) ? { target: "_blank", rel: "noopener noreferrer" } : {}) }, m[1]);
+  });
+  return h("article", { class: "aj-ans" },
+    h("p", { class: "aj-ans-q" }, a.question),
+    h("div", { class: "aj-ans-a" }, ...md),
+    h("div", { class: "aj-ans-meta" },
+      h("span", { class: "aj-rst r-" + ({ "высокая": "yes", "средняя": "soon" }[a.confidence] || "no") }, "уверенность: " + (a.confidence || "—")),
+      a.dropped ? h("small", {}, ` · убрано ${a.dropped} ссылок не из базы`) : null),
+    a.gaps ? h("p", { class: "aj-ans-gap" }, h("b", {}, "Чего нет в базе: "), a.gaps) : null,
+    Object.keys(refs).length ? h("details", { class: "aj-ans-refs" }, h("summary", {}, `Основания · ${Object.keys(refs).length}`),
+      h("ul", {}, ...Object.entries(refs).map(([k, r]) => h("li", {}, h("b", {}, k), ` ${AJ_REF[k[0]] || r.kind}: `,
+        h("a", { href: r.href, ...(/^https?:/.test(r.href) ? { target: "_blank", rel: "noopener noreferrer" } : {}) }, r.title),
+        r.verdict ? h("small", {}, ` · ${AJ_TV[r.verdict] || r.verdict}`) : null)))) : null,
+    a.case_order ? h("div", { class: "aj-order-foot" }, h("span", { class: "grow" }), h("button", { class: "btn ghost small", onclick: () => {
+      sessionStorage.setItem("aj_order", a.case_order); go("#/journal"); } }, "Открыть расследование")) : null);
+}
+
+async function viewJournalAsk() {
+  ajStop();
+  const box = pageWrap();
+  box.classList.add("aj");
+  let d;
+  try { d = await api("/api/aj/ask"); } catch (e) { return box.append(ajMast(), h("p", { class: "err" }, e.message)); }
+  const list = h("div", { class: "aj-asks" }, ...d.asks.map(ajAnswer));
+  const ta = h("textarea", { class: "inp", rows: 3, maxlength: 1000, placeholder: "Например: какими перевалочными объектами может пользоваться «Ямал СПГ» и что закрыто санкциями?" });
+  const btn = h("button", { class: "btn amber", onclick: async () => {
+    const q = ta.value.trim();
+    if (q.length < 5) return ta.focus();
+    btn.disabled = true; btn.textContent = "Ева ищет в базе…";
+    try { const a = await api("/api/aj/ask", { method: "POST", body: { question: q } }); list.prepend(ajAnswer(a)); ta.value = ""; }
+    catch (e) { toast(e.message, true); }
+    btn.disabled = false; btn.textContent = "Спросить";
+  } }, "Спросить");
+  ajFill(box,
+    ajMast("Ответ только из базы редакции — картотеки, улик со сверкой, норм, прогнозов, выпусков и уроков. Без поиска в интернете: чего нет в базе, того нет в ответе."),
+    h("a", { class: "aj-back", href: "#/journal" }, icon("back"), "Журнал"),
+    h("section", { class: "aj-order" }, h("div", { class: "aj-order-head" }, h("b", {}, "Вопрос редакции")), ta,
+      h("div", { class: "aj-order-foot" }, h("small", { class: "muted" }, "Вопрос уходит в языковую модель — не пишите в нём закрытых данных." + (d.left != null ? ` Осталось сегодня: ${d.left}.` : "")),
+        h("span", { class: "grow" }), btn)),
+    list);
 }
 
 /* ---------- уроки редакции и экзамен агентов ---------- */

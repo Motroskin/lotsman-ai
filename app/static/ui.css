@@ -1065,3 +1065,10 @@ html[data-theme=dark] .vmark .vname{text-shadow:0 0 3px #161617,0 0 6px #161617}
 .ajg-tl{font-size:13px;padding:5px 0;border-bottom:1px solid var(--line);line-height:1.5}.ajg-tl b{font-weight:600;margin-right:4px}
 .ajg-tl .was{color:var(--ink-3);text-decoration:line-through}.ajg-tl i{font-style:normal;color:var(--amber);margin:0 4px}
 .ajg-ser{display:inline;font-variant-numeric:tabular-nums}.ajg-ser small{color:var(--ink-3)}
+.aj-asks{display:grid;gap:14px;margin-top:16px}
+.aj-ans{padding:18px 20px;border:1px solid var(--line);border-radius:18px;background:var(--paper)}
+.aj-ans-q{margin:0 0 10px;font-weight:600;font-size:15px}.aj-ans-a{white-space:pre-wrap;font-size:15px;line-height:1.6}
+.aj-ref{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border-radius:999px;background:var(--hover);color:var(--ink-2);text-decoration:none;vertical-align:1px}
+.aj-ref:hover{background:var(--amber);color:#fff}.aj-ref.k-L{background:#F7F0E1;color:#9A6A12}
+.aj-ans-meta{margin-top:10px;font-size:12.5px;color:var(--ink-3)}.aj-ans-gap{font-size:13.5px;color:var(--ink-2);margin:8px 0 0}
+.aj-ans-refs{margin-top:8px;font-size:13px}.aj-ans-refs summary{cursor:pointer;color:var(--ink-2)}.aj-ans-refs li{margin:4px 0}
