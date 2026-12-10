@@ -95,3 +95,17 @@ def test_model_change_queues_exam(admin):
     assert db.one("SELECT model, reason FROM aj_exams WHERE status='queued'")["model"] == other
     admin.put("/api/aj/settings", json={"model": cur})
     db.run("DELETE FROM aj_exams")
+
+
+def test_provider_spend_limit_stops_redaction(admin, monkeypatch):
+    class E(Exception):
+        status_code = 429
+    def boom(**kw):
+        raise E("Error code: 429 - Your API key has reached its configured spend limit.")
+    monkeypatch.setattr(ai, "client", lambda: NS(responses=NS(create=boom)))
+    try:
+        ajournal.llm(None, "eva", "задача")
+    except ajournal.Stop as e:
+        assert "лимит расходов" in str(e)
+    else:
+        raise AssertionError("должна быть остановка")

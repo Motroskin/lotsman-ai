@@ -280,6 +280,7 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_co
                 elif web and ("filter" in msg or "allowed_domains" in msg) and "filters" in kw["tools"][0]:
                     kw["tools"] = [{"type": "web_search"}]
                 else:
+                    api_stop(e)
                     raise
         return cl.responses.create(**kw)
     r = call(kw)
@@ -316,6 +317,15 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_co
     return out, urls
 
 
+def api_stop(e):
+    """Ошибки, при которых работать дальше бессмысленно, останавливают редакцию с понятной причиной, а не множат сбои дела."""
+    msg = str(e).lower()
+    if getattr(e, "status_code", None) == 429 and ("spend limit" in msg or "quota" in msg or "billing" in msg):
+        raise Stop("У ключа OpenAI исчерпан лимит расходов, заданный в кабинете OpenAI. Поднимите лимит там — редакция продолжит сама.") from e
+    if getattr(e, "status_code", None) == 401 or "invalid api key" in msg or "incorrect api key" in msg:
+        raise Stop("Ключ OpenAI не принят. Проверьте его в админке.") from e
+
+
 def exam_ask(mk, instructions, question):
     """Экзаменационный вопрос модели mk — без поиска, коротко. (ответ, стоимость) — из бюджета редакции."""
     from . import ai
@@ -325,8 +335,12 @@ def exam_ask(mk, instructions, question):
         cl = ai.client()
     except Exception as e:  # noqa: BLE001
         raise Stop(str(e))
-    r = cl.responses.create(model=ai.models()[mk]["id"], instructions=instructions, input=question, reasoning={"effort": "low"},
-                            max_output_tokens=3000, store=False, safety_identifier="aj-exam")
+    try:
+        r = cl.responses.create(model=ai.models()[mk]["id"], instructions=instructions, input=question, reasoning={"effort": "low"},
+                                max_output_tokens=3000, store=False, safety_identifier="aj-exam")
+    except Exception as e:  # noqa: BLE001
+        api_stop(e)
+        raise
     items = [o.model_dump() if hasattr(o, "model_dump") else o for o in (r.output or [])]
     usage = r.usage.model_dump() if getattr(r, "usage", None) is not None and hasattr(r.usage, "model_dump") else {}
     cost = ai._cost(mk, usage, items)[0]
