@@ -134,6 +134,10 @@ CREATE TABLE IF NOT EXISTS aj_edges (
 CREATE INDEX IF NOT EXISTS aj_edges_d ON aj_edges(dst);
 CREATE TABLE IF NOT EXISTS aj_node_cases (node_id INTEGER NOT NULL, case_id INTEGER NOT NULL, PRIMARY KEY(node_id, case_id));
 CREATE INDEX IF NOT EXISTS aj_node_cases_c ON aj_node_cases(case_id);
+CREATE TABLE IF NOT EXISTS aj_history (
+  id INTEGER PRIMARY KEY, node_id INTEGER NOT NULL, what TEXT NOT NULL, old TEXT, new TEXT, at TEXT, src TEXT, case_id INTEGER, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS aj_history_node ON aj_history(node_id, id);
 """
 
 
@@ -295,6 +299,17 @@ def metric(entity_id, mname, value, unit, prov, case_id=None, year=""):
     return mid
 
 
+def history(node_id, what, new, old=None, at="", src="", case_id=None):
+    """Запись «было → стало». Повтор того же значения не пишется: история — это изменения, а не наблюдения."""
+    last = db.one("SELECT new FROM aj_history WHERE node_id=? AND what=? ORDER BY id DESC LIMIT 1", (node_id, what))
+    if last is not None:
+        if (last["new"] or "") == (new or ""):
+            return None
+        old = last["new"] if old is None else old
+    return db.run("INSERT INTO aj_history(node_id,what,old,new,at,src,case_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                  (node_id, what[:120], (old or "")[:300] or None, (new or "")[:300], (at or "")[:40], (src or "")[:400], case_id, time.time()))
+
+
 def set_sanctions(entity_id, rec):
     """Санкционный статус — свойство юрлица (не группы): список записей {jurisdiction, list, since, url}."""
     row = db.one("SELECT props FROM aj_nodes WHERE id=?", (entity_id,))
@@ -303,9 +318,14 @@ def set_sanctions(entity_id, rec):
     p = json.loads(row["props"] or "{}")
     lst = p.setdefault("sanctions", [])
     key = (rec.get("jurisdiction"), rec.get("list"))
-    if key not in {(x.get("jurisdiction"), x.get("list")) for x in lst}:
+    old = next((x for x in lst if (x.get("jurisdiction"), x.get("list")) == key), None)
+    if old is None:
         lst.append({k: rec.get(k) for k in ("jurisdiction", "list", "since", "url")})
         db.run("UPDATE aj_nodes SET props=?, updated_at=? WHERE id=?", (json.dumps(p, ensure_ascii=False), time.time(), entity_id))
+        history(entity_id, f"санкции {rec.get('jurisdiction') or ''}".strip(), f"в списке {rec.get('list') or ''}".strip(), old="не в списке",
+                at=rec.get("since") or "", src=rec.get("url") or "")
+    elif rec.get("since") and old.get("since") and rec["since"] != old["since"]:
+        history(entity_id, f"санкции {rec.get('jurisdiction') or ''}: дата".strip(), rec["since"], old=old["since"], src=rec.get("url") or "")
 
 
 def access_text(ids):
@@ -708,6 +728,52 @@ def cq_report(node_id):
     return out
 
 
+def series(metric_id):
+    """Ряд показателя по годам: одно число на год (последнее записанное фактом, иначе расчётом)."""
+    p = json.loads((db.one("SELECT props FROM aj_nodes WHERE id=?", (metric_id,)) or {}).get("props") or "{}")
+    by = {}
+    for o in p.get("obs") or []:
+        y = str(o.get("y") or "")
+        if not re.fullmatch(r"(19|20)\d{2}", y):
+            continue
+        cur = by.get(y)
+        if cur is None or (o.get("l") == "факт" and cur.get("l") != "факт") or o.get("l") == cur.get("l"):
+            by[y] = o
+    return [(y, by[y]) for y in sorted(by)]
+
+
+def timeline(nid, limit=40):
+    """Что менялось у сущности: записи «было → стало» и ряды её показателей по годам."""
+    out = [{"what": r["what"], "old": r["old"], "new": r["new"], "at": r["at"] or "", "src": r["src"] or "", "case_id": r["case_id"],
+            "seen": r["created_at"]} for r in db.q("SELECT * FROM aj_history WHERE node_id=? ORDER BY id DESC LIMIT ?", (nid, limit))]
+    mids = [nid] if (db.one("SELECT type FROM aj_nodes WHERE id=?", (nid,)) or {}).get("type") == "metric" else \
+        [r["dst"] for r in db.q("SELECT dst FROM aj_edges WHERE src=? AND rel='has_metric'", (nid,))]
+    for m in mids[:30]:
+        sr = series(m)
+        if len(sr) < 2:
+            continue
+        name = db.one("SELECT name FROM aj_nodes WHERE id=?", (m,))["name"]
+        pts = [{"y": y, "v": o["v"], "u": o.get("u") or "", "l": o.get("l") or "", "src": o.get("src") or ""} for y, o in sr]
+        out.append({"what": name, "series": pts, "metric_id": m})
+    return out
+
+
+def timeline_text(ids, limit=25):
+    """Для агентов: изменения во времени вокруг объекта."""
+    if not ids:
+        return ""
+    lines = []
+    ph = ",".join("?" * len(ids))
+    for r in db.q(f"SELECT h.*, n.name FROM aj_history h JOIN aj_nodes n ON n.id=h.node_id WHERE h.node_id IN ({ph}) ORDER BY h.id DESC LIMIT ?", (*ids, limit)):
+        lines.append(f"- {r['name']}, {r['what']}: {r['old'] or '—'} → {r['new']}" + (f" (с {r['at']})" if r["at"] else ""))
+    for m in [r["id"] for r in db.q(f"SELECT id FROM aj_nodes WHERE id IN ({ph}) AND type='metric'", tuple(ids))][:40]:
+        sr = series(m)
+        if len(sr) >= 2:
+            name = db.one("SELECT name FROM aj_nodes WHERE id=?", (m,))["name"]
+            lines.append(f"- {name}: " + " → ".join(f"{y}: {o['v']:g}" for y, o in sr[-5:]) + f" {sr[-1][1].get('u') or ''}".rstrip())
+    return ("ИЗМЕНЕНИЯ ВО ВРЕМЕНИ (было → стало; учитывай, что верно на какую дату):\n" + "\n".join(lines[:limit])) if lines else ""
+
+
 def node_detail(nid):
     n = db.one("SELECT * FROM aj_nodes WHERE id=?", (nid,))
     if not n:
@@ -743,7 +809,7 @@ def node_detail(nid):
     aliases = [r["norm"] for r in db.q("SELECT norm FROM aj_aliases WHERE node_id=? LIMIT 12", (nid,)) if r["norm"] != n["norm"]]
     return {"node": {k: n[k] for k in ("id", "type", "name", "layer", "summary", "props", "created_at", "updated_at")}, "edges": edges,
             "refs": {"notes": notes, "evidence": evs, "tools": tools}, "cases": cases, "aliases": aliases,
-            "cq": cq_report(nid) if n["type"] in CQ else [],
+            "cq": cq_report(nid) if n["type"] in CQ else [], "timeline": timeline(nid),
             "conflicts": conflicts([r["dst"] for r in rows if r["dtype"] == "metric" and r["src"] == nid] + ([nid] if n["type"] == "metric" else []))}
 
 
@@ -806,6 +872,9 @@ def context_text(case_id, plan, max_chars=7000):
         gaps = [x["q"] for x in cq_report(tgt) if not x["ok"]]
         if gaps:
             out += "\nЧЕГО КАРТОТЕКА ПРО ОБЪЕКТ НЕ ЗНАЕТ: " + "; ".join(gaps)
+    tl = timeline_text(ids)
+    if tl:
+        out += "\n" + tl
     cf = conflicts([i for i in ids if names.get(i, ("", ""))[1] == "metric"])
     if cf:
         out += "\nРАСХОЖДЕНИЯ ЧИСЕЛ (больше 25%):\n" + "\n".join(
@@ -873,6 +942,10 @@ def retract(case_id, same_url):
             n += len(lst) - len(keep)
             p["sanctions"] = keep
             db.run("UPDATE aj_nodes SET props=? WHERE id=?", (json.dumps(p, ensure_ascii=False), m["id"]))
+    for h in db.q("SELECT id, src FROM aj_history WHERE src LIKE 'http%'"):
+        if same_url(h["src"]):
+            db.run("DELETE FROM aj_history WHERE id=?", (h["id"],))
+            n += 1
     return n
 
 

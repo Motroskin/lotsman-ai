@@ -1047,6 +1047,9 @@ JSON:
         if url and row["object"]:                  # картотека: кто фактически пользуется объектом
             obj = ajgraph.find(row["object"])
             oid = obj["id"] if obj else ajgraph.upsert("facility", row["object"], c["id"])
+            if st != "не удалось проверить":       # история: статус объекта для участника на дату проверки
+                ajgraph.history(oid, f"статус для {row['actor']}" if row["actor"] else "статус", st, at=row["since"] or dt.date.today().strftime("%d.%m.%Y"),
+                                src=url, case_id=c["id"])
             for u in used_by:
                 ent = ajgraph.find(u)
                 if ent:

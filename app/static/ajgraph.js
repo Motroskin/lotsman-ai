@@ -400,6 +400,12 @@ function ajGraphPanel({ caseId = null, height = 560, onLoaded = null } = {}) {
         h("td", {}, h("b", {}, nf(o.v, 2)), " ", o.u || ""), h("td", {}, o.y || ""), h("td", {}, ...prov({ l: o.l, u: o.src }), o.tool ? h("a", { href: "#/journal/tool/" + o.tool }, " модель") : null))))) : null,
       d.conflicts.length ? h("div", { class: "ajg-blk ajg-bad" }, h("h4", {}, "Расхождения"), ...d.conflicts.map(x => h("p", {}, `${x.name}: ${nf(x.low.v, 2)} [${x.low.l}] против ${nf(x.high.v, 2)} [${x.high.l}] ${x.unit} — в ${nf(x.ratio, 1)} раза`))) : null,
       d.cq.length ? h("div", { class: "ajg-blk" }, h("h4", {}, "Что картотека знает об этом"), ajCQ(d.cq)) : null,
+      (d.timeline || []).length ? h("div", { class: "ajg-blk" }, h("h4", {}, "Что менялось"),
+        ...d.timeline.map(t => t.series
+          ? h("div", { class: "ajg-tl" }, h("b", {}, t.what), h("span", { class: "ajg-ser" }, ...t.series.flatMap((p, i) => [i ? h("i", { "aria-hidden": "true" }, "→") : null,
+              h("span", { title: p.l + (p.src ? " · " + p.src : "") }, h("small", {}, p.y + " "), nf(p.v, 2))]), " " + (t.series.at(-1).u || "")))
+          : h("div", { class: "ajg-tl" }, h("b", {}, t.what), " ", h("span", { class: "was" }, t.old || "—"), h("i", { "aria-hidden": "true" }, " → "), h("span", {}, t.new),
+              t.at ? h("small", {}, " · с " + t.at) : null, /^https?:/.test(t.src) ? [" ", h("a", { href: t.src, target: "_blank", rel: "noopener noreferrer" }, "источник")] : null))) : null,
       ...Object.entries(groups).map(([g, es]) => h("div", { class: "ajg-blk" }, h("h4", {}, g, h("small", {}, " · " + es.length)),
         ...es.slice(0, 30).map(e => h("div", { class: "ajg-edge" },
           h("button", { type: "button", class: "ajg-link", onclick: () => G.selectId(e.other.id) }, h("i", { class: "ajg-dot", style: `background:${AJG.colors[e.other.type]}` }), e.other.name),

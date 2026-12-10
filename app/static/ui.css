@@ -1062,3 +1062,6 @@ html[data-theme=dark] .vmark .vname{text-shadow:0 0 3px #161617,0 0 6px #161617}
 .aj-calib-bins .col{display:flex;gap:3px;align-items:flex-end;height:56px}.aj-calib-bins .col i{display:block;width:9px;border-radius:3px 3px 0 0;min-height:2px}
 .aj-calib-bins i.said{background:#C9C4BA}.aj-calib-bins i.came{background:var(--amber)}.aj-calib-bins small{font-size:11px;color:var(--ink-3)}
 .aj-calib-leg{width:100%;font-size:11.5px;color:var(--ink-3)}.aj-calib-leg i{display:inline-block;width:8px;height:8px;border-radius:2px;vertical-align:middle}
+.ajg-tl{font-size:13px;padding:5px 0;border-bottom:1px solid var(--line);line-height:1.5}.ajg-tl b{font-weight:600;margin-right:4px}
+.ajg-tl .was{color:var(--ink-3);text-decoration:line-through}.ajg-tl i{font-style:normal;color:var(--amber);margin:0 4px}
+.ajg-ser{display:inline;font-variant-numeric:tabular-nums}.ajg-ser small{color:var(--ink-3)}
