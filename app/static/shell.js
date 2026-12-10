@@ -168,7 +168,7 @@ function route() {
   if (v === "regs") return viewRegs(parts[1] ? decodeURIComponent(parts[1]) : null);
   if (v === "knowledge") return viewKnowledge(parts[1] || "kb", parts[2] ? +parts[2] : null);
   if (v === "journal") return parts[1] === "case" ? viewJournalCase(+parts[2]) : parts[1] === "issue" ? viewJournalIssue(+parts[2])
-    : parts[1] === "graph" ? viewJournalGraph() : parts[1] === "lessons" ? viewJournalLessons() : parts[1] === "ask" ? viewJournalAsk() : parts[1] === "notes" ? viewJournalNotes(parts[2] ? +parts[2] : null) : parts[1] === "tool" ? viewJournalTool(+parts[2]) : viewJournal();
+    : parts[1] === "graph" ? viewJournalGraph() : parts[1] === "lessons" ? viewJournalLessons() : parts[1] === "ask" ? viewJournalAsk() : parts[1] === "series" && parts[2] ? viewJournalSeries(+parts[2]) : parts[1] === "notes" ? viewJournalNotes(parts[2] ? +parts[2] : null) : parts[1] === "tool" ? viewJournalTool(+parts[2]) : viewJournal();
   if (v === "account") return viewAccount();
   if (v === "admin" && S.user.role === "admin") return viewAdmin();
   if (v === "code" && S.user.role === "admin") return viewCode(parts.slice(1).join("/"));

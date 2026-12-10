@@ -97,6 +97,11 @@ async function viewJournal() {
         `${nf(B.spent, 2)} из ${nf(B.limit)} $`)),
     order,
     active.length ? h("section", { class: "aj-sec" }, h("h2", {}, "В работе"), ...active.map(ajCaseCard)) : null,
+    (d.series || []).length ? h("section", { class: "aj-sec" }, h("h2", {}, "Серии"),
+      h("p", { class: "aj-sub" }, "Редакция продолжает писать про компанию: Ева сама находит следующие темы."),
+      h("div", { class: "aj-series-list" }, ...d.series.map(x => h("a", { class: "aj-series-card", href: "#/journal/series/" + x.id },
+        h("b", {}, x.target), h("small", {}, `выпусков ${x.issues}` + (x.topics ? ` · тем ждёт ${x.topics}` : "") + " · "
+          + ({ active: x.auto ? "Ева ведёт сама" : "ждёт выбора темы", done: "завершена", stopped: "остановлена" }[x.status] || x.status)))))) : null,
     d.forecasts.latest.length ? h("section", { class: "aj-sec" }, h("h2", {}, "Прогнозы редакции"),
       h("p", { class: "aj-sub" }, `Ждут срока: ${d.forecasts.open} · сбылись: ${d.forecasts.hit} · не сбылись: ${d.forecasts.miss}`
         + (d.forecasts.hit + d.forecasts.miss ? ` · точность ${Math.round(d.forecasts.hit / (d.forecasts.hit + d.forecasts.miss) * 100)}%` : "")
@@ -332,6 +337,8 @@ async function viewJournalCase(id) {
       h("div", { class: "aj-case-meta" }, h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status]), c.author ? h("span", {}, "заказал " + c.author) : null, c.kind === "outside" ? h("span", {}, "взгляд извне") : null,
         h("span", {}, nf(c.spent, 2) + " $"),
         c.issue_id ? h("a", { class: "btn small amber", href: ajRead(c.issue_id) }, "Читать выпуск") : null,
+        c.series_id ? h("a", { class: "btn small ghost", href: "#/journal/series/" + c.series_id }, c.target ? `Серия про «${c.target}»` : "Серия") : null,
+        me && c.status === "done" && c.issue_id ? h("button", { class: "btn small ghost", onclick: e => ajContinue(id, c, e.currentTarget) }, "Продолжить про компанию") : null,
         me && (c.status === "active" || c.status === "queued") ? h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/aj/cases/${id}/stop`, { method: "POST" }); viewJournalCase(id); } }, "Остановить") : null,
         me && (c.status === "failed" || c.status === "stopped") ? h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/aj/cases/${id}/resume`, { method: "POST" }); viewJournalCase(id); } }, "Вернуть в работу") : null,
         me ? h("button", { class: "iconbtn", "aria-label": "Удалить дело", title: "Удалить дело", onclick: async () => {
@@ -424,6 +431,70 @@ async function viewJournalCase(id) {
 async function viewJournalIssue(id) {
   ajStop();
   location.replace(ajRead(id));     // выпуск читается в журнальном формате
+}
+
+/* ---------- серии: продолжить про компанию ---------- */
+function ajContinue(id, c, btn) {
+  const auto = h("input", { type: "checkbox", checked: true });
+  const n = h("input", { class: "inp", type: "number", min: 1, max: 12, value: 3, style: "width:70px" });
+  const box = h("div", { class: "aj-continue" },
+    h("b", {}, c.target ? `Продолжить про «${c.target}»` : "Продолжить про компанию"),
+    h("p", {}, "Ева сама найдёт следующие темы: что картотека ещё не знает, неразобранные противоречия, близкие сроки прогнозов, изменения и свежие события. Повторы вышедших выпусков отсекаются."),
+    h("label", { class: "chk" }, auto, " Ева сама берёт лучшую тему и запускает дело"),
+    h("label", {}, "Сколько новых выпусков ", n),
+    h("div", { class: "aj-order-foot" }, h("span", { class: "grow" }),
+      h("button", { class: "btn ghost small", onclick: () => box.remove() }, "Отмена"),
+      h("button", { class: "btn amber small", onclick: async () => {
+        try { const r = await api(`/api/aj/cases/${id}/continue`, { method: "POST", body: { auto: auto.checked, max_issues: +n.value || 3 } }); go("#/journal/series/" + r.id); }
+        catch (e) { toast(e.message, true); } } }, "Продолжить")));
+  btn.closest(".aj-case-meta").after(box);
+  btn.disabled = true;
+}
+
+async function viewJournalSeries(sid) {
+  ajStop();
+  const box = pageWrap();
+  box.classList.add("aj");
+  let d;
+  try { d = await api("/api/aj/series/" + sid); } catch (e) { return box.append(ajMast(), h("p", { class: "err" }, e.message)); }
+  const S = d.series, M = d.can_manage;
+  const put = async body => { try { await api("/api/aj/series/" + sid, { method: "PUT", body }); viewJournalSeries(sid); } catch (e) { toast(e.message, true); } };
+  const ST = { proposed: "предложена", started: "в работе", done: "вышла", rejected: "отклонена" };
+  const SC = { novelty: "новизна", interest: "интерес", verifiable: "проверяемость", consequence: "значимость" };
+  ajFill(box,
+    ajMast(`Серия про «${S.target}». Ева ищет следующие темы и ` + (S.auto ? "сама запускает лучшую." : "ждёт, какую выберете.")),
+    h("a", { class: "aj-back", href: "#/journal" }, icon("back"), "Журнал"),
+    h("div", { class: "aj-case-meta" },
+      h("span", { class: "aj-st st-" + (S.status === "active" ? "active" : S.status === "done" ? "done" : "stopped") },
+        { active: "идёт", done: "завершена", stopped: "остановлена" }[S.status]),
+      h("span", {}, `выпусков: ${d.issues} · цель — ещё ${S.max_issues} после первого`),
+      /Ева ищет новые темы/.test(d.engine.msg || "") ? h("span", { class: "aj-state s-working" }, h("i"), d.engine.msg) : null),
+    M ? h("div", { class: "aj-order-foot" },
+      h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!S.auto, onchange: e => put({ auto: e.target.checked }) }), " Ева ведёт серию сама"),
+      h("label", {}, "Новых выпусков ", h("input", { class: "inp", type: "number", min: 1, max: 12, value: S.max_issues, style: "width:70px", onchange: e => put({ max_issues: +e.target.value || 3 }) })),
+      h("span", { class: "grow" }),
+      h("button", { class: "btn ghost small", onclick: async () => { await api(`/api/aj/series/${sid}/propose`, { method: "POST" }); toast("Ева поищет темы, когда редакция освободится"); viewJournalSeries(sid); } }, "Найти ещё темы"),
+      S.status === "active" ? h("button", { class: "btn ghost small", onclick: () => put({ status: "stopped" }) }, "Остановить серию")
+        : h("button", { class: "btn ghost small", onclick: () => put({ status: "active" }) }, "Возобновить")) : null,
+    h("section", { class: "aj-sec" }, h("h2", {}, "Темы"),
+      d.topics.length ? null : h("p", { class: "aj-empty" }, "Ева ещё ищет темы — это займёт пару минут, когда редакция свободна."),
+      ...d.topics.map(t => h("article", { class: "aj-topic st-" + t.status },
+        h("div", { class: "aj-lesson-top" }, h("span", { class: "aj-rst r-" + ({ proposed: "soon", started: "yes", done: "yes" }[t.status] || "no") }, ST[t.status] || t.status),
+          h("span", { class: "grow" }), h("b", { class: "aj-topic-score", title: "Средняя оценка Евы из 5" }, nf(t.score, 1))),
+        h("h3", {}, t.title),
+        t.hook ? h("p", {}, h("small", {}, "Почему сейчас: "), t.hook) : null,
+        t.angle ? h("p", {}, h("small", {}, "Что нового: "), t.angle) : null,
+        t.find ? h("p", {}, h("small", {}, "Что найти и посчитать: "), t.find) : null,
+        h("div", { class: "aj-topic-sc" }, ...Object.entries(t.scores || {}).map(([k, v]) => h("span", {}, SC[k] || k, h("i", { style: `--v:${v / 5}` }), v))),
+        h("div", { class: "aj-lesson-act" },
+          t.case_id ? h("a", { class: "btn ghost small", href: "#/journal/case/" + t.case_id }, "Открыть дело") : null,
+          M && t.status === "proposed" ? h("button", { class: "btn amber small", onclick: async () => {
+            try { const r = await api(`/api/aj/topics/${t.id}/start`, { method: "POST" }); go("#/journal/case/" + r.case_id); } catch (e) { toast(e.message, true); } } }, "Взять в работу") : null,
+          M && t.status === "proposed" ? h("button", { class: "btn ghost small", onclick: async () => { await api(`/api/aj/topics/${t.id}/reject`, { method: "POST" }); viewJournalSeries(sid); } }, "Не надо") : null)))),
+    h("section", { class: "aj-sec" }, h("h2", {}, "Дела и выпуски серии"),
+      ...d.cases.map(c => h("div", { class: "aj-real" }, h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status] || c.status),
+        h("a", { href: c.issue_id ? ajRead(c.issue_id) : "#/journal/case/" + c.id }, c.issue_title || c.title),
+        c.issue_id ? ajTrustTag(c.trust) : h("small", {}, AJ_PH[c.phase] || c.phase)))));
 }
 
 /* ---------- спросить редакцию ---------- */

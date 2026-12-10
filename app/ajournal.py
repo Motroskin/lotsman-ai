@@ -24,6 +24,7 @@ import json
 import re
 import threading
 import time
+from typing import Optional
 import traceback
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
@@ -31,7 +32,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajask, ajcalib, ajconflict, ajgraph, ajlearn, ajlib, ajmedia, ajtrust, db
+from . import ajask, ajcalib, ajconflict, ajgraph, ajlearn, ajlib, ajseries, ajmedia, ajtrust, db
 
 PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт", "verify": "Источники",
@@ -98,6 +99,7 @@ def init():
     ajcalib.init()
     ajlib.init()
     ajask.init()
+    ajseries.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -1828,6 +1830,7 @@ JSON: {{"say": "реплика Евы", "ok": true, "fixes": ["что испра
     plan["issue_id"] = iid
     log(c["id"], "eva", "say", out.get("say") or "Выпускаем.")
     log(c["id"], "system", "issue", f"Выпуск опубликован: «{d['title']}».", {"issue_id": iid})
+    ajseries.on_issue(c["id"])
     save_plan(c, plan, "art")
 
 
@@ -1905,6 +1908,16 @@ def tick():
             engine_state("stopped", str(e))
             return False
     c = next_case()
+    if not c and not db.get_setting("aj_paused", False):
+        try:
+            if ajseries.work(llm, log, engine_state):       # серии: найти темы или взять следующую
+                return True
+        except Stop as e:
+            engine_state("stopped", str(e))
+            return False
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        c = next_case()
     if not c:
         try:
             if graph_backfill():
@@ -1989,6 +2002,17 @@ class AskIn(BaseModel):
     question: str = Field(min_length=5, max_length=1000)
 
 
+class ContinueIn(BaseModel):
+    auto: bool = True
+    max_issues: int = Field(default=3, ge=1, le=12)
+
+
+class SeriesIn(BaseModel):
+    auto: Optional[bool] = None
+    max_issues: Optional[int] = Field(default=None, ge=1, le=12)
+    status: Optional[str] = Field(default=None, pattern="^(active|stopped)$")
+
+
 class ExamIn(BaseModel):
     model: str = Field(max_length=20)
 
@@ -2005,7 +2029,8 @@ def _case_public(c):
     prog = {k: [sum(1 for x in plan.get(k, []) if x.get("status") in ("done", "failed")), len(plan.get(k, []))] for k in ("concepts", "models", "field")}
     return {"id": c["id"], "title": c["title"], "order": c["order_text"], "kind": c["kind"], "status": c["status"], "phase": c["phase"],
             "spent": round(c["spent"], 2), "created_at": c["created_at"], "updated_at": c["updated_at"], "progress": prog,
-            "issue_id": plan.get("issue_id"), "author": (db.one("SELECT email FROM users WHERE id=?", (c["created_by"],)) or {}).get("email")}
+            "issue_id": plan.get("issue_id"), "author": (db.one("SELECT email FROM users WHERE id=?", (c["created_by"],)) or {}).get("email"),
+            "series_id": c.get("series_id"), "target": plan.get("target")}
 
 
 def mount(app, current_user, admin_user):
@@ -2016,7 +2041,9 @@ def mount(app, current_user, admin_user):
         st = db.get_setting("aj_engine") or {"state": "idle", "msg": "Ждём заказа"}
         fc = db.one("SELECT SUM(status='open') o, SUM(status='hit') h, SUM(status='miss') m FROM aj_forecasts")
         cal = ajcalib.stats()
-        return {"issues": db.q("SELECT id,case_id,title,short,lead,trust,published_at FROM aj_issues ORDER BY published_at DESC LIMIT 100"),
+        return {"series": db.q("SELECT s.id, s.title, s.target, s.auto, s.max_issues, s.status, (SELECT COUNT(*) FROM aj_topics t WHERE t.series_id=s.id AND t.status='proposed') topics, "
+                               "(SELECT COUNT(*) FROM aj_cases c JOIN aj_issues i ON i.case_id=c.id WHERE c.series_id=s.id) issues FROM aj_series s ORDER BY s.updated_at DESC LIMIT 20"),
+                "issues": db.q("SELECT id,case_id,title,short,lead,trust,published_at FROM aj_issues ORDER BY published_at DESC LIMIT 100"),
                 "forecasts": {"open": fc["o"] or 0, "hit": fc["h"] or 0, "miss": fc["m"] or 0, "calib": cal,
                               "latest": db.q("SELECT f.id,f.case_id,f.question,f.answer,f.probability,f.horizon,f.status,c.title case_title "
                                              "FROM aj_forecasts f JOIN aj_cases c ON c.id=f.case_id ORDER BY f.id DESC LIMIT 6")},
@@ -2073,6 +2100,68 @@ def mount(app, current_user, admin_user):
                      (title, b.text.strip(), b.kind, "queued", "brief", "{}", u["id"], t, t))
         log(cid, "system", "order", "Новый заказ в редакцию" + (" — взгляд извне" if b.kind == "outside" else "") + ".")
         return {"id": cid}
+
+    @app.post("/api/aj/cases/{cid}/continue")
+    def aj_continue(cid: int, b: ContinueIn, u=Depends(current_user)):
+        c = own_or_admin(cid, u)
+        if c["status"] != "done" or not db.one("SELECT 1 FROM aj_issues WHERE case_id=?", (cid,)):
+            raise HTTPException(400, "Продолжить можно после выхода выпуска")
+        sid = ajseries.start(c, u["id"], b.auto, b.max_issues)
+        log(cid, "eva", "say", f"Продолжаем про компанию. Ищу следующие темы" + (" и сама возьму лучшую." if b.auto else " — выберете, какую взять."))
+        return {"id": sid}
+
+    def series_own(sid, u):
+        s = db.one("SELECT * FROM aj_series WHERE id=?", (sid,))
+        if not s:
+            raise HTTPException(404, "Серия не найдена")
+        if u["role"] != "admin" and s["created_by"] != u["id"]:
+            raise HTTPException(403, "Это не ваша серия")
+        return s
+
+    @app.get("/api/aj/series/{sid}")
+    def aj_series_get(sid: int, u=Depends(current_user)):
+        d = ajseries.detail(sid)
+        if not d:
+            raise HTTPException(404, "Серия не найдена")
+        d["can_manage"] = u["role"] == "admin" or d["series"]["created_by"] == u["id"]
+        d["engine"] = db.get_setting("aj_engine") or {}
+        return d
+
+    @app.put("/api/aj/series/{sid}")
+    def aj_series_set(sid: int, b: SeriesIn, u=Depends(current_user)):
+        series_own(sid, u)
+        for k in ("auto", "max_issues", "status"):
+            v = getattr(b, k)
+            if v is not None:
+                db.run(f"UPDATE aj_series SET {k}=?, updated_at=? WHERE id=?", (int(v) if k == "auto" else v, time.time(), sid))
+        return {"ok": True}
+
+    @app.post("/api/aj/series/{sid}/propose")
+    def aj_series_propose(sid: int, u=Depends(current_user)):
+        series_own(sid, u)
+        db.run("UPDATE aj_series SET want_topics=1, status='active', updated_at=? WHERE id=?", (time.time(), sid))
+        return {"ok": True}
+
+    @app.post("/api/aj/topics/{tid}/start")
+    def aj_topic_start(tid: int, u=Depends(current_user)):
+        t = db.one("SELECT * FROM aj_topics WHERE id=?", (tid,))
+        if not t:
+            raise HTTPException(404, "Тема не найдена")
+        series_own(t["series_id"], u)
+        if t["status"] != "proposed":
+            raise HTTPException(400, "Эта тема уже взята или отклонена")
+        cid = ajseries.start_topic(tid)
+        log(cid, "system", "order", f"Тема серии взята в работу: «{t['title']}».")
+        return {"case_id": cid}
+
+    @app.post("/api/aj/topics/{tid}/reject")
+    def aj_topic_reject(tid: int, u=Depends(current_user)):
+        t = db.one("SELECT * FROM aj_topics WHERE id=?", (tid,))
+        if not t:
+            raise HTTPException(404, "Тема не найдена")
+        series_own(t["series_id"], u)
+        db.run("UPDATE aj_topics SET status='rejected' WHERE id=? AND status='proposed'", (tid,))
+        return {"ok": True}
 
     @app.post("/api/aj/cases/{cid}/stop")
     def aj_stop(cid: int, u=Depends(current_user)):
