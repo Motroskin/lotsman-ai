@@ -878,6 +878,10 @@ def start():
         fcntl.flock(_lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return False
+    from . import ajournal
+    if os.environ.get("APP_MODE") == "journal":      # сервер редакции: только журнал, без новостей, AIS и базы знаний Лоцмана
+        ajournal.start_thread()
+        return True
     threading.Thread(target=_news_loop, daemon=True, name="news").start()
     threading.Thread(target=_ais_loop, daemon=True, name="ais").start()
     threading.Thread(target=_digitraffic_loop, daemon=True, name="ais-digitraffic").start()
@@ -887,6 +891,5 @@ def start():
     threading.Thread(target=_vf_loop, daemon=True, name="vf").start()
     threading.Thread(target=_seed_loop, daemon=True, name="seed").start()
     threading.Thread(target=_kb_loop, daemon=True, name="kb").start()
-    from . import ajournal
     ajournal.start_thread()
     return True

@@ -147,7 +147,35 @@ function ajOrderBox(d) {
         if (ta.value.trim().length < 3) return ta.focus();
         try { const r = await api("/api/aj/cases", { method: "POST", body: { text: ta.value.trim(), kind } }); sessionStorage.removeItem("aj_order"); go("#/journal/case/" + r.id); }
         catch (e) { toast(e.message, true); } } }, "Отправить в редакцию")),
-    B.paused ? h("p", { class: "note" }, d.admin ? "Редакция на паузе: дела ждут, деньги не тратятся." : "Редакция на паузе: заказ встанет в очередь.") : null);
+    B.paused ? h("p", { class: "note" }, d.admin ? "Редакция на паузе: дела ждут, деньги не тратятся." : "Редакция на паузе: заказ встанет в очередь.") : null,
+    d.admin ? h("details", { class: "aj-tg", ontoggle: e => e.target.open && ajTgPanel(e.target.querySelector(".aj-tg-body")) },
+      h("summary", {}, "Telegram-канал редакции"), h("div", { class: "aj-tg-body" })) : null);
+}
+
+async function ajTgPanel(box) {
+  let st;
+  try { st = await api("/api/aj/telegram"); } catch (e) { return ajFill(box, h("p", { class: "err" }, e.message)); }
+  const tok = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: st.token ? "токен сохранён — введите новый, чтобы заменить" : "токен от @BotFather" });
+  const chat = h("input", { class: "inp", placeholder: "@имя_канала", value: st.chat });
+  const auto = h("input", { type: "checkbox", checked: st.auto });
+  const out = h("p", { class: "muted" });
+  ajFill(box,
+    h("p", { class: "aj-sub" }, "Бот публикует готовый выпуск в канал: фото, заголовок, «Коротко», надёжность и ссылку. "
+      + (st.public ? `Ссылки ведут на открытый сайт ${st.base_url || ""}.` : "Это сервер Лоцмана: ссылки ведут на страницы, открытые только после входа. Для читателей канал подключают на сервере редакции.")),
+    h("ol", { class: "aj-sub" }, h("li", {}, "В Telegram у @BotFather создайте бота и скопируйте токен."), h("li", {}, "Добавьте бота администратором канала с правом публиковать.")),
+    h("label", {}, "Токен бота ", tok), h("label", {}, "Канал ", chat),
+    h("label", { class: "chk" }, auto, " Публиковать каждый готовый выпуск сам"),
+    h("div", { class: "aj-order-foot" },
+      h("button", { class: "btn amber small", onclick: async () => {
+        const body = { chat: chat.value.trim(), auto: auto.checked };
+        if (tok.value.trim()) body.token = tok.value.trim();
+        try { await api("/api/aj/telegram", { method: "PUT", body }); tok.value = ""; toast("Сохранено"); } catch (e) { toast(e.message, true); } } }, "Сохранить"),
+      h("button", { class: "btn ghost small", onclick: async () => {
+        out.textContent = "Проверяю…";
+        try { const r = await api("/api/aj/telegram/check", { method: "POST" });
+          out.textContent = `Бот ${r.bot}` + (r.chat ? ` · канал «${r.chat}» · ` + (r.can_post ? "может публиковать" : "НЕ может публиковать — дайте право в настройках канала") : " · канал не задан"); }
+        catch (e) { out.textContent = e.message; } } }, "Проверить")),
+    out);
 }
 
 function ajCaseCard(c) {
@@ -337,6 +365,8 @@ async function viewJournalCase(id) {
       h("div", { class: "aj-case-meta" }, h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status]), c.author ? h("span", {}, "заказал " + c.author) : null, c.kind === "outside" ? h("span", {}, "взгляд извне") : null,
         h("span", {}, nf(c.spent, 2) + " $"),
         c.issue_id ? h("a", { class: "btn small amber", href: ajRead(c.issue_id) }, "Читать выпуск") : null,
+        S.user.role === "admin" && c.issue_id ? h("button", { class: "btn small ghost", title: "Опубликовать выпуск в Telegram-канал редакции", onclick: async () => {
+          try { await api(`/api/aj/issues/${c.issue_id}/telegram`, { method: "POST" }); toast("Выпуск в Telegram-канале"); } catch (e) { toast(e.message, true); } } }, "В Telegram") : null,
         c.series_id ? h("a", { class: "btn small ghost", href: "#/journal/series/" + c.series_id }, c.target ? `Серия про «${c.target}»` : "Серия") : null,
         me && c.status === "done" && c.issue_id ? h("button", { class: "btn small ghost", onclick: e => ajContinue(id, c, e.currentTarget) }, "Продолжить про компанию") : null,
         me && (c.status === "active" || c.status === "queued") ? h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/aj/cases/${id}/stop`, { method: "POST" }); viewJournalCase(id); } }, "Остановить") : null,

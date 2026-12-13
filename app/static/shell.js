@@ -94,7 +94,7 @@ function paintSide() {
   const mini = $side.classList.contains("mini");
   const navBtn = ([id, label, ic, keys]) => h("a", { class: "nav", href: "#/" + id, "data-id": id, title: mini ? label : `${label} (${keys})`,
     onclick: () => document.body.classList.remove("drawer-open") }, icon(ic), h("span", {}, label));
-  const groups = NAV_GROUPS.map(g => h("div", { class: "navgroup" }, ...g.map(navBtn)));
+  const groups = (S.mode === "journal" ? [[["journal", "Редакция", "quill", "g j"]]] : NAV_GROUPS).map(g => h("div", { class: "navgroup" }, ...g.map(navBtn)));
   if (S.user.role === "admin") groups.push(h("div", { class: "navgroup" },
     navBtn(["admin", "Админка", "gear", ""]), navBtn(["code", "Код системы", "code", ""])));
   $nav = h("nav", { class: "navs" }, ...groups);
@@ -145,7 +145,7 @@ function go(hash) { if (location.hash === hash) route(); else location.hash = ha
 window.addEventListener("hashchange", () => S.user && route());
 function route() {
   const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
-  const parts = path.split("/"), v = parts[0] || "home";
+  const parts = path.split("/"), v = parts[0] || (S.mode === "journal" ? "journal" : "home");
   markNav();
   document.body.classList.remove("drawer-open");
   document.querySelectorAll(".modal-bg, .colmenu").forEach(x => x.remove());
@@ -158,6 +158,7 @@ function route() {
   const titles = { home: "Главная", chat: "Ассистент", tools: "Проекты", data: "Данные", map: "Карта", scen: "Сценарии", regs: "Регламенты",
     news: "Новости", knowledge: "Знания", journal: "А ты знал?", account: "Аккаунт", admin: "Админка", code: "Код системы" };
   document.title = (titles[v] ? titles[v] + " — " : "") + "Лоцман";
+  if (S.mode === "journal" && !["journal", "account", "admin", "code"].includes(v)) return go("#/journal");   // отдельная редакция: только журнал
   if (v === "home") return viewHome();
   if (v === "chat") return viewAssistant(parts[1] ? +parts[1] : null);
   if (v === "tools") return parts[1] ? viewProject(parts[1], parts[2]) : viewTools();

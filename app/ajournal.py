@@ -32,7 +32,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ajask, ajcalib, ajconflict, ajgraph, ajlearn, ajlib, ajseries, ajmedia, ajtrust, db
+from . import ajask, ajcalib, ajconflict, ajgraph, ajlearn, ajlib, ajpub, ajseries, ajmedia, ajtrust, db
 
 PHASES = ["brief", "study", "law", "model", "field", "recalc", "verify", "check", "ceo", "forecast", "write", "review", "art", "done"]
 PHASE_NAMES = {"brief": "Постановка", "study": "Учёба", "law": "Право", "model": "Модели", "field": "Реальность", "recalc": "Пересчёт", "verify": "Источники",
@@ -100,6 +100,7 @@ def init():
     ajlib.init()
     ajask.init()
     ajseries.init()
+    ajpub.init()
     for t, col in (("aj_forecasts", "grade TEXT NOT NULL DEFAULT 'forecast'"), ("aj_issues", "short TEXT NOT NULL DEFAULT ''"),
                    ("aj_evidence", "subject TEXT"), ("aj_evidence", "quote TEXT")):
         try:
@@ -1912,6 +1913,8 @@ def step_art(c, plan):
         "Подходящих фотографий со свободной лицензией не нашлось — выпуск выходит с графиками и схемами.")
     db.run("UPDATE aj_cases SET status='done' WHERE id=?", (c["id"],))
     save_plan(c, plan, "done")
+    if iid:
+        ajpub.on_done(iid, log, c["id"])          # автопубликация в Telegram-канал, если включена
 
 
 STEPS = {"brief": step_brief, "study": step_study, "law": step_law, "model": step_model, "field": step_field, "recalc": step_recalc, "verify": step_verify,
@@ -2044,6 +2047,12 @@ class SeriesIn(BaseModel):
 
 class ExamIn(BaseModel):
     model: str = Field(max_length=20)
+
+
+class TgIn(BaseModel):
+    token: Optional[str] = Field(default=None, max_length=100)
+    chat: Optional[str] = Field(default=None, max_length=100)
+    auto: Optional[bool] = None
 
 
 class AjSettings(BaseModel):
@@ -2414,6 +2423,49 @@ def mount(app, current_user, admin_user):
             raise HTTPException(404, "Экзамен не найден")
         e["results"] = json.loads(e["results"] or "[]")
         return e
+
+    @app.get("/api/aj/telegram")
+    def aj_tg_get(u=Depends(admin_user)):
+        return ajpub.tg_status()
+
+    @app.put("/api/aj/telegram")
+    def aj_tg_set(b: TgIn, u=Depends(admin_user)):
+        from . import security
+        if b.token is not None:
+            t = b.token.strip()
+            if t and not re.fullmatch(r"\d{5,15}:[A-Za-z0-9_-]{30,60}", t):
+                raise HTTPException(400, "Это не похоже на токен бота от @BotFather")
+            db.set_setting("aj_tg_token_enc", security.encrypt(t) if t else None)
+        if b.chat is not None:
+            ch = b.chat.strip()
+            if ch and not re.fullmatch(r"@[A-Za-z0-9_]{4,64}|-100\d{6,20}", ch):
+                raise HTTPException(400, "Канал — @имя_канала или числовой id вида -100…")
+            db.set_setting("aj_tg_chat", ch or None)
+        if b.auto is not None:
+            db.set_setting("aj_tg_auto", b.auto)
+        return ajpub.tg_status()
+
+    @app.post("/api/aj/telegram/check")
+    def aj_tg_check(u=Depends(admin_user)):
+        try:
+            me = ajpub.tg_call("getMe")
+            out = {"bot": "@" + me.get("username", "")}
+            ch = db.get_setting("aj_tg_chat")
+            if ch:
+                chat = ajpub.tg_call("getChat", {"chat_id": ch})
+                out["chat"] = chat.get("title") or ch
+                adm = ajpub.tg_call("getChatMember", {"chat_id": ch, "user_id": me["id"]})
+                out["can_post"] = adm.get("status") in ("administrator", "creator") and adm.get("can_post_messages", adm.get("status") == "creator") is not False
+            return out
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/aj/issues/{iid}/telegram")
+    def aj_tg_post(iid: int, force: bool = False, u=Depends(admin_user)):
+        try:
+            return {"message_id": ajpub.post_issue(iid, force=force)}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.put("/api/aj/settings")
     def aj_settings(b: AjSettings, u=Depends(admin_user)):

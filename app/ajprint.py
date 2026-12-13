@@ -468,7 +468,7 @@ def trust_parts(i):
     return strip, sec
 
 
-def render(iid, offline=False):
+def render(iid, offline=False, public=False):
     i = db.one("SELECT * FROM aj_issues WHERE id=?", (iid,))
     if not i:
         return None
@@ -556,9 +556,12 @@ def render(iid, offline=False):
     src_html = ("<h2>Все источники дела</h2><ol class=\"src\">" + "".join(f'<li><a href="{E(u)}">{E(u)}</a></li>' for u in sources if re.match(r"https?://", u)) + "</ol>") if sources else ""
     title = E(i["title"])
     trust_strip, trust_sec = trust_parts(i)
-    links = "" if offline else (f'<a href="/#/journal">← Журнал</a><a href="/api/aj/issues/{iid}/read?download=1">Скачать HTML</a>'
-                                f'<a href="/api/aj/issues/{iid}/docx">Скачать Word</a>'
-                                f'<button type="button" id="print" hidden>Печать или PDF</button>')
+    if public:       # открытый сайт редакции: без ссылок в рабочую часть
+        links = '<a href="/">← Все выпуски</a><button type="button" id="print" hidden>Печать или PDF</button>'
+    else:
+        links = "" if offline else (f'<a href="/#/journal">← Журнал</a><a href="/api/aj/issues/{iid}/read?download=1">Скачать HTML</a>'
+                                    f'<a href="/api/aj/issues/{iid}/docx">Скачать Word</a>'
+                                    f'<button type="button" id="print" hidden>Печать или PDF</button>')
     script = "" if offline else '<script src="/static/ajprint.js?v=2"></script>'
     return f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

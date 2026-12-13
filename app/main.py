@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, ajournal, background, boards, cabinets, db, riskgame, security, workspace
+from . import ai, ajournal, ajpub, background, boards, cabinets, db, riskgame, security, workspace
 
 BASE = Path(__file__).parent
 STATIC = BASE / "static"
@@ -198,7 +198,7 @@ _migrate_reset_access()
 def state(request: Request):
     u = security.session_user(request.cookies.get(security.COOKIE))
     return {"setup_needed": not admin_exists(), "registration_open": bool(db.get_setting("registration_open", False)),
-            "user": public_user(u) if u else None}
+            "user": public_user(u) if u else None, "mode": ajpub.MODE}
 
 
 @app.post("/api/setup")
@@ -940,6 +940,7 @@ def run_builtin(slug: str, u=Depends(cab_user)):
 workspace.mount(app, cab_user, admin_user, builtins, readable_program)
 riskgame.mount(app, cab_user)
 ajournal.mount(app, current_user, admin_user)
+ajpub.mount(app, current_user, STATIC)        # открытые страницы — только в режиме редакции
 
 
 # ---------- библиотека опыта ----------

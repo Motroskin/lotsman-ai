@@ -153,13 +153,17 @@ function modal(title, body, actions) {
     h("div", { class: "modal", role: "dialog" }, h("h3", {}, title), body, h("div", { class: "row", style: "justify-content:flex-end;margin-top:16px" }, actions(() => bg.remove()))));
   document.body.append(bg); return bg;
 }
-function brand(onclick) { return h(onclick ? "button" : "div", { class: "brand", onclick, "aria-label": "Лоцман — на главную" }, h("img", { src: "/static/favicon.svg", alt: "" }), h("span", {}, "Лоцман")); }
+function brand(onclick) {
+  const name = S.mode === "journal" ? "А ты знал?" : "Лоцман";
+  return h(onclick ? "button" : "div", { class: "brand", onclick, "aria-label": name + " — на главную" }, h("img", { src: "/static/favicon.svg", alt: "" }), h("span", {}, name));
+}
 
 /* ---------- главная и вход ---------- */
 async function boot() {
   let st;
   try { st = await api("/api/state"); } catch (e) { $app.replaceChildren(h("div", { class: "boot" }, "Сервер недоступен: " + e.message)); return; }
-  if (!st.user) return renderLanding(st, st.setup_needed ? "setup" : "login");
+  S.mode = st.mode || "platform";
+  if (!st.user) return S.mode === "journal" ? renderRedactionLogin(st) : renderLanding(st, st.setup_needed ? "setup" : "login");
   S.user = st.user;
   pickCab();
   await refreshMe();
@@ -167,6 +171,15 @@ async function boot() {
   route();
 }
 async function refreshMe() { S.me = await api("/api/me"); paintMeter(); }
+
+function renderRedactionLogin(st) {
+  const card = h("div", { class: "authcard", id: "auth" });
+  $app.replaceChildren(h("div", { class: "landing redaction-login" },
+    h("header", { class: "topbar" }, h("a", { href: "/", class: "brand" }, h("img", { src: "/static/favicon.svg", alt: "" }), h("span", {}, "А ты знал?")), h("span", { class: "grow" }),
+      h("a", { class: "btn onDark", href: "/" }, "К выпускам")),
+    h("section", { class: "lsec" }, h("h2", {}, "Вход для редакции"), h("p", {}, "Дела, серии, уроки и настройки редакции. Читателям вход не нужен — выпуски открыты на главной."), card)));
+  fillAuth(card, st, st.setup_needed ? "setup" : "login");
+}
 
 function renderLanding(st, mode) {
   const card = h("div", { class: "authcard", id: "auth" });
