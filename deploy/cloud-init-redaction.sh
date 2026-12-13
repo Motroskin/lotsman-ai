@@ -2,9 +2,15 @@
 # Редакция «А ты знал?» — первичная настройка отдельного сервера (cloud-init).
 # Тот же код, что у Лоцмана, в режиме редакции: открытый сайт для читателей, рабочая часть — /redaction.
 # Перед вставкой в Timeweb поменяйте домен в строке DOMAIN ниже; DNS-запись A домена должна указывать на IP сервера.
-REDACTION_DOMAIN="znal.lotsmanai.com"
+REDACTION_DOMAIN="znali.lotsmanai.com"
 set -e
 export DEBIAN_FRONTEND=noninteractive
+# Подкачка 2 ГБ: сервер редакции — 2 ГБ памяти; сборка образов и расчёты моделей иногда дают пик выше
+if [ ! -f /swapfile ]; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  sysctl -w vm.swappiness=10 && echo 'vm.swappiness=10' > /etc/sysctl.d/99-swap.conf
+fi
 apt-get update -y
 apt-get install -y docker.io docker-compose-v2 git ufw
 systemctl enable --now docker
@@ -17,6 +23,8 @@ if [ ! -f /opt/lotsman-data/.env ]; then
 DOMAIN=$REDACTION_DOMAIN
 APP_MODE=journal
 JOURNAL_TITLE=А ты знал?
+RUNNER_CPUS=0.9
+RUNNER_MEM=1000m
 SECRET_KEY=$(openssl rand -hex 32)
 SETUP_TOKEN=$(openssl rand -base64 9)
 EOF

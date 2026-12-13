@@ -14,8 +14,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=600m
-    mem_limit: 1800m
-    cpus: 1.5
+    mem_limit: ${RUNNER_MEM:-1800m}
+    cpus: ${RUNNER_CPUS:-1.5}
     pids_limit: 128
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, CHOWN, FOWNER, DAC_OVERRIDE, KILL]
