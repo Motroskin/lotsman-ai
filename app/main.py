@@ -171,9 +171,8 @@ def _migrate_reset_access():
     if cur.rowcount != 1:
         return
     adm = db.one("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")
-    if not adm:
-        db.run("DELETE FROM settings WHERE key='migr_reset_access_v1'")
-        return
+    if not adm or ajpub.MODE == "journal":
+        return          # новая установка или отдельная редакция: сбрасывать нечего, администратор создаёт свой пароль сам
     taken = db.one("SELECT id FROM users WHERE email='admin' AND id<>?", (adm["id"],))
     if taken:
         db.run("UPDATE users SET email=? WHERE id=?", (f"admin-old-{taken['id']}", taken["id"]))
@@ -192,6 +191,24 @@ def _migrate_reset_access():
 
 
 _migrate_reset_access()
+
+
+def _migrate_redaction_accounts():
+    """Редакция: учётки lotsman1–3 и сброс пароля администратора попали сюда по ошибке разовой миграции Лоцмана.
+    Чужие учётки отключаются (не удаляются), администратор сохраняется — пароль он сменит сам."""
+    if ajpub.MODE != "journal":
+        return
+    cur = db.conn().execute("INSERT OR IGNORE INTO settings(key,value) VALUES('migr_redaction_accounts_v1','true')")
+    if cur.rowcount != 1:
+        return
+    for login in ("lotsman1", "lotsman2", "lotsman3"):
+        x = db.one("SELECT id FROM users WHERE email=? AND role<>'admin'", (login,))
+        if x:
+            db.run("UPDATE users SET disabled=1 WHERE id=?", (x["id"],))
+            db.run("DELETE FROM sessions WHERE user_id=?", (x["id"],))
+
+
+_migrate_redaction_accounts()
 
 
 @app.get("/api/state")

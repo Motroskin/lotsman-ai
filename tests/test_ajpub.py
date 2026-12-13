@@ -55,3 +55,24 @@ def test_telegram_settings_and_post(admin, users, monkeypatch):
     assert len(sent) == 2
     assert ajpub.tg_token().startswith("123456789:")
     db.set_setting("aj_tg_auto", False)
+
+
+def test_redaction_keeps_own_admin_and_disables_lotsman_accounts(admin, monkeypatch):
+    """На отдельной редакции разовая миграция Лоцмана не трогает администратора, а попавшие туда lotsman1–3 отключаются."""
+    from app import main
+    monkeypatch.setattr(ajpub, "MODE", "journal")
+    adm = db.one("SELECT id, email, pw_hash FROM users WHERE role='admin' ORDER BY id LIMIT 1")
+    db.run("DELETE FROM settings WHERE key IN ('migr_reset_access_v1','migr_redaction_accounts_v1')")
+    main._migrate_reset_access()
+    assert db.one("SELECT email, pw_hash FROM users WHERE id=?", (adm["id"],)) == {"email": adm["email"], "pw_hash": adm["pw_hash"]}
+    made = []
+    for login in ("lotsman1", "lotsman2", "lotsman3"):
+        if not db.one("SELECT 1 FROM users WHERE email=?", (login,)):
+            made.append(db.run("INSERT INTO users(email,name,pw_hash,created_at) VALUES(?,?,?,?)", (login, login, "x", db.now())))
+        db.run("UPDATE users SET disabled=0 WHERE email=?", (login,))
+    main._migrate_redaction_accounts()
+    assert all(r["disabled"] for r in db.q("SELECT disabled FROM users WHERE email IN ('lotsman1','lotsman2','lotsman3')"))
+    db.run("UPDATE users SET disabled=0 WHERE email IN ('lotsman1','lotsman2','lotsman3')")
+    for uid in made:                          # тестовые учётки — убрать, чтобы не мешать другим тестам
+        db.run("DELETE FROM users WHERE id=?", (uid,))
+    db.set_setting("migr_reset_access_v1", True)
