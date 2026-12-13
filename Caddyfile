@@ -13,3 +13,8 @@
 :80 {
 	respond "Lotsman: server is up. Open https://{$DOMAIN}" 200
 }
+
+# Прежние адреса (через запятую в OLD_DOMAINS) — постоянная переадресация на основной домен
+{$OLD_DOMAINS:http://old.localhost} {
+	redir https://{$DOMAIN}{uri} permanent
+}

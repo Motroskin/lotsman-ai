@@ -142,3 +142,40 @@ def test_ru_root_trusted_only_with_matching_fingerprint(monkeypatch, tmp_path):
     assert isinstance(ctx, ssl.SSLContext) and tried == list(ajecon.RU_ROOT_URLS)
     assert (tmp_path / "certs" / "russian_trusted_root_ca.pem").read_text() == pem
     assert ajecon.moex_context() is ctx, "контекст кэшируется"
+
+
+def test_russia_share_in_auto_pick():
+    """Доля России: если мировых тем за месяц уже больше 15%, Ева берёт лучшую российскую, даже если мировая интереснее."""
+    db.run("DELETE FROM aj_ideas")
+    now = 1_950_000_000.0
+    add = lambda title, geo, score, status: db.run(  # noqa: E731
+        "INSERT INTO aj_ideas(title,sources,score,status,geo,created_at,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",
+        (title, "[]", score, status, geo, now, now, now + 1))
+    for k in range(6):
+        add(f"взято ru {k}", "ru", 4, "taken")
+    add("мировая", "world", 4.9, "hot")
+    add("российская", "ru", 4.1, "hot")
+    assert ajscout.pick(0.85, now)["title"] == "мировая", "1 мировая из 7 — в пределах 15%"
+    add("взято world", "world", 4, "taken")
+    assert ajscout.pick(0.85, now)["title"] == "российская", "мировая квота на месяц выбрана"
+    db.run("DELETE FROM aj_ideas")
+
+
+def test_world_idea_needs_high_stakes(monkeypatch):
+    monkeypatch.setattr(ajpub, "MODE", "journal")
+    db.run("DELETE FROM aj_ideas")
+    URL = "https://news.example/w"
+
+    def llm(case_id, agent, task, **k):
+        if agent == "scout":
+            assert "85%" in task
+            return {"items": [{"what": "событие", "source_url": URL}]}, {URL: "x"}
+        return {"ideas": [
+            {"title": "Мелочь за рубежом", "geo": "world", "from": ["n1"], "scores": {"actuality": 5, "intrigue": 5, "stakes": 2, "forecastable": 5, "verifiable": 5}},
+            {"title": "Нефть рухнула", "geo": "world", "from": ["n1"], "scores": {"actuality": 5, "intrigue": 4, "stakes": 5, "forecastable": 4, "verifiable": 4}},
+            {"title": "Газпром без субсидий", "geo": "ru", "from": ["n1"], "scores": {"actuality": 5, "intrigue": 4, "stakes": 5, "forecastable": 4, "verifiable": 4}}]}, {}
+    ajscout.sweep(llm, lambda *a, **k: None, lambda u: u, now=1_960_000_000.0)
+    rows = {r["title"]: r for r in db.q("SELECT title, geo, score FROM aj_ideas")}
+    assert "Мелочь за рубежом" not in rows and rows["Нефть рухнула"]["geo"] == "world"
+    assert rows["Газпром без субсидий"]["score"] > rows["Нефть рухнула"]["score"]
+    db.run("DELETE FROM aj_ideas")

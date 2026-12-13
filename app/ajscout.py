@@ -20,14 +20,24 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS aj_ideas (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, hook TEXT, vector TEXT, question TEXT, sources TEXT NOT NULL DEFAULT '[]',
   scores TEXT NOT NULL DEFAULT '{}', score REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'cold', links TEXT NOT NULL DEFAULT '[]',
-  case_id INTEGER, created_at REAL NOT NULL, updated_at REAL NOT NULL, expires_at REAL
+  case_id INTEGER, created_at REAL NOT NULL, updated_at REAL NOT NULL, expires_at REAL, geo TEXT NOT NULL DEFAULT 'ru'
 );
 CREATE INDEX IF NOT EXISTS aj_ideas_s ON aj_ideas(status, score);
 """
 
 
+FOCUS = ("ФОКУС РЕДАКЦИИ: примерно 85% тем — Россия: российские компании, рынки, отрасли, регулирование, санкции и решения, "
+         "которые меняют российскую экономику, и всё важное для России за рубежом (покупатели, маршруты, цены на её экспорт). "
+         "Около 15% — мировые события, и только по-настоящему важные: нефть, газ, СПГ, металлы, крупные сдвиги рынков, "
+         "решения, которые двигают миллиарды. Мелкие зарубежные новости и светская хроника не берутся.")
+
+
 def init():
     db.conn().executescript(SCHEMA)
+    try:
+        db.conn().execute("ALTER TABLE aj_ideas ADD COLUMN geo TEXT NOT NULL DEFAULT 'ru'")
+    except Exception:  # noqa: BLE001 — столбец уже есть
+        pass
 
 
 def settings():
@@ -35,7 +45,7 @@ def settings():
     journal = ajpub.MODE == "journal"
     return {"on": bool(db.get_setting("aj_scout", journal)), "every_h": float(db.get_setting("aj_scout_every_h", 3)),
             "auto": bool(db.get_setting("aj_scout_auto", journal)), "daily": int(db.get_setting("aj_scout_daily", 1)),
-            "last": db.get_setting("aj_scout_last") or 0}
+            "last": db.get_setting("aj_scout_last") or 0, "ru_share": float(db.get_setting("aj_ru_share", 0.85))}
 
 
 def score_of(sc):
@@ -61,10 +71,12 @@ def ideas(statuses=("hot", "cold"), limit=60):
 FIND = """Ты — Поисковик редакции. Пролистай свежие новости (последние 7 дней, сегодня {today}) и найди 6–10 событий, из которых может вырасти
 расследование «А ты знал?»: резкие движения котировок и странные сделки; решения регуляторов, санкции и суды; политические скандалы
 вокруг компаний; заявления и решения публичных людей в их рабочей роли; цифры, которые не сходятся; судьбы отраслей и компаний
-(субсидии, уход игроков, неожиданный рост). Россия и мир, особенно энергетика, транспорт, финансы, технологии.
+(субсидии, уход игроков, неожиданный рост). Особенно нефть, газ, СПГ, металлы, транспорт, финансы.
+{focus}
+Из 6–10 событий не меньше 5 — про Россию; зарубежное — только если оно крупное.
 Ничего не случается просто так: для каждого события подумай, кому оно выгодно.
 Уже есть в работе или в запасе (не повторяй): {known}
-JSON: {{"say": "реплика Поисковика", "items": [{{"what": "что произошло, с числом и датой", "date": "дата", "who": ["компании и публичные лица"],
+JSON: {{"say": "реплика Поисковика", "items": [{{"what": "что произошло, с числом и датой", "date": "дата", "geo": "ru|world", "who": ["компании и публичные лица"],
  "why": "чем цепляет", "cui_bono": "кому это выгодно — как версия", "source_url": "https://..."}}]}}"""
 
 GRADE = """Ты — Ева. Поисковик принёс свежие события. Отбери из них темы для журнала «А ты знал?» и найди связки.
@@ -78,10 +90,13 @@ GRADE = """Ты — Ева. Поисковик принёс свежие соб�
 на неё можно дать прогноз с вероятностью (Монте-Карло) и её можно доказать открытыми данными, расчётом и правом. Хорошие примеры:
 «где будут перевалки у Новатэка», «выживет ли Газпром без господдержки», «что было бы, если бы АвтоВАЗ пошёл другой дорогой»,
 «как компания X сделала экономическое чудо», «что будет в 2027 году, если уйдут судовладельцы». Не скучные разборы — актуальность и прогноз.
+{focus}
+geo — «ru», если тема про Россию или про то, что важно для России за рубежом; «world» — если про мир без прямой связи с Россией.
+Мировая тема берётся, только если ставка действительно высокая (stakes не ниже 4).
 Каждая тема: заголовок «А ты знал, что…?», зацепка, вектор (под каким углом копать), главный вопрос с вероятностным ответом,
 from — номера событий [n…] и идей запаса [I…], на которые опирается тема (связка — это 2 и больше),
 scores от 1 до 5: actuality, intrigue, stakes, forecastable, verifiable; open_data — можно ли доказать открытыми данными.
-JSON: {{"say": "реплика Евы", "ideas": [{{"title": "А ты знал, что…?", "hook": "…", "vector": "…", "question": "…", "from": ["n1", "I12"],
+JSON: {{"say": "реплика Евы", "ideas": [{{"title": "А ты знал, что…?", "hook": "…", "vector": "…", "question": "…", "geo": "ru", "from": ["n1", "I12"],
  "scores": {{"actuality": 4, "intrigue": 5, "stakes": 4, "forecastable": 4, "verifiable": 3}}, "open_data": true}}]}}"""
 
 
@@ -91,7 +106,7 @@ def sweep(llm, log, clean_url, now=None):
     expire(now)
     known = [r["title"] for r in db.q("SELECT title FROM aj_ideas WHERE status IN ('hot','cold','taken') AND created_at>? ORDER BY id DESC LIMIT 40",
                                       (now - KEEP,))]
-    out, urls = llm(None, "scout", FIND.format(today=time.strftime("%d.%m.%Y", time.gmtime(now)), known="; ".join(known) or "—"),
+    out, urls = llm(None, "scout", FIND.format(today=time.strftime("%d.%m.%Y", time.gmtime(now)), known="; ".join(known) or "—", focus=FOCUS),
                     web=True, effort="low", max_out=8000)
     fresh = []
     for x in out.get("items") or []:
@@ -111,7 +126,7 @@ def sweep(llm, log, clean_url, now=None):
     g, _ = llm(None, "eva", GRADE.format(
         fresh="\n".join(f"[n{i + 1}] {f['date']} {f['what']} Чем цепляет: {f['why']} Кому выгодно: {f['cui_bono']}" for i, f in enumerate(fresh)),
         cold="\n".join(f"[I{c['id']}] {c['title']} — {c['hook'] or ''}" for c in cold) or "(пусто)",
-        issues="; ".join(issues) or "—"), web=False, effort="low", max_out=8000)
+        issues="; ".join(issues) or "—", focus=FOCUS), web=False, effort="low", max_out=8000)
     hot = cool = linked = 0
     cold_ids = {c["id"] for c in cold}
     for t in g.get("ideas") or []:
@@ -132,15 +147,20 @@ def sweep(llm, log, clean_url, now=None):
             srcs += json.loads(old["sources"] or "[]")[:3]
             db.run("UPDATE aj_ideas SET status='merged', updated_at=? WHERE id=?", (now, lid))
         vals, sc = score_of(t.get("scores"))
+        geo = "world" if str(t.get("geo") or "").strip().lower().startswith("w") else "ru"
+        if geo == "world" and vals["stakes"] < 4:
+            continue                    # мелкое зарубежное редакции не нужно
         if links:
             sc = round(min(5, sc + 0.3), 2)     # связка сквозь время — бонус к интересу
             linked += 1
         st = "hot" if sc >= HOT else "cold"
+        if geo == "world":
+            sc = round(sc - 0.2, 2)     # при равном интересе Россия впереди
         hot += st == "hot"
         cool += st == "cold"
-        db.run("INSERT INTO aj_ideas(title,hook,vector,question,sources,scores,score,status,links,created_at,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        db.run("INSERT INTO aj_ideas(title,hook,vector,question,sources,scores,score,status,links,created_at,updated_at,expires_at,geo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (str(t["title"])[:240], str(t.get("hook") or "")[:600], str(t.get("vector") or "")[:600], str(t.get("question") or "")[:400],
-                json.dumps(srcs[:8], ensure_ascii=False), json.dumps(vals), sc, st, json.dumps(links), now, now, now + KEEP))
+                json.dumps(srcs[:8], ensure_ascii=False), json.dumps(vals), sc, st, json.dumps(links), now, now, now + KEEP, geo))
     log(None, "eva", "topics", (str(g.get("say") or "") + " ").strip() + f" Идей: горячих {hot}, в запас {cool}" + (f", из них связок со старым {linked}" if linked else "") + ".")
     return hot, cool, linked
 
@@ -163,6 +183,16 @@ def take(iid, user_id=None, now=None):
     return cid
 
 
+def pick(ru_share=0.85, now=None):
+    """Лучшая горячая идея с учётом доли России: если мировых тем за 30 дней уже больше (1 − ru_share), берём российскую."""
+    now = now or time.time()
+    taken = db.q("SELECT geo FROM aj_ideas WHERE status='taken' AND updated_at>?", (now - 30 * 86400,))
+    world = sum(1 for r in taken if r["geo"] == "world")
+    allow_world = (world + 1) / (len(taken) + 1) <= (1 - ru_share) + 1e-9
+    q = "SELECT id, title, score, geo FROM aj_ideas WHERE status='hot'" + ("" if allow_world else " AND geo='ru'") + " ORDER BY score DESC, id DESC LIMIT 1"
+    return db.one(q)
+
+
 def work(llm, log, engine_state, clean_url, now=None):
     """Ход Поисковика, когда редакция свободна. True — что-то сделано."""
     now = now or time.time()
@@ -172,7 +202,7 @@ def work(llm, log, engine_state, clean_url, now=None):
     if s["auto"]:
         day = now - 86400
         started = db.one("SELECT COUNT(*) n FROM aj_ideas WHERE status='taken' AND case_id IS NOT NULL AND updated_at>?", (day,))["n"]
-        best = db.one("SELECT id, title, score FROM aj_ideas WHERE status='hot' ORDER BY score DESC, id DESC LIMIT 1")
+        best = pick(s["ru_share"], now)
         if best and started < s["daily"]:
             cid = take(best["id"], now=now)
             log(cid, "eva", "order", f"Поисковик принёс идею, Ева берёт её в работу: «{best['title']}» (интерес {best['score']:.1f} из 5).")
