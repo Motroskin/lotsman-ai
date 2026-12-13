@@ -54,6 +54,14 @@ def test_telegram_settings_and_post(admin, users, monkeypatch):
     ajpub.on_done(issue(title="Второй"))                                           # автопубликация
     assert len(sent) == 2
     assert ajpub.tg_token().startswith("123456789:")
+    posts = admin.get("/api/aj/telegram").json()["posts"]                         # журнал постов для админки
+    assert any(p["id"] == iid and p["tg_message_id"] == 77 for p in posts)
+    assert users["sea"].post("/api/aj/telegram/send", json={"text": "hi"}).status_code == 403
+    assert admin.post("/api/aj/telegram/send", json={"text": "Анонс <b>выпуска</b>"}).json()["message_id"] == 77
+    assert sent[-1][0] == "sendMessage" and "parse_mode" not in sent[-1][1]       # свой пост — простой текст
+    assert admin.delete(f"/api/aj/issues/{iid}/telegram").json()["ok"]
+    assert sent[-1][0] == "deleteMessage" and sent[-1][1]["message_id"] == 77
+    assert admin.delete(f"/api/aj/issues/{iid}/telegram").status_code == 404
     db.set_setting("aj_tg_auto", False)
 
 

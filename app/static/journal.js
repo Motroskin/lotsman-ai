@@ -182,34 +182,122 @@ function ajOrderBox(d) {
         try { const r = await api("/api/aj/cases", { method: "POST", body: { text: ta.value.trim(), kind } }); sessionStorage.removeItem("aj_order"); go("#/journal/case/" + r.id); }
         catch (e) { toast(e.message, true); } } }, "Отправить в редакцию")),
     B.paused ? h("p", { class: "note" }, d.admin ? "Редакция на паузе: дела ждут, деньги не тратятся." : "Редакция на паузе: заказ встанет в очередь.") : null,
-    d.admin ? h("details", { class: "aj-tg", ontoggle: e => e.target.open && ajTgPanel(e.target.querySelector(".aj-tg-body")) },
-      h("summary", {}, "Telegram-канал редакции"), h("div", { class: "aj-tg-body" })) : null);
+    d.admin ? h("p", { class: "note" }, h("a", { href: "#/admin" }, "Telegram-канал, ключи и сотрудники — в админке")) : null);
 }
 
-async function ajTgPanel(box) {
+// ---------- админка редакции (APP_MODE=journal): только то, что нужно журналу ----------
+
+async function viewAdminJournal() {
+  const box = pageWrap(pageHead("Админка редакции", "ИИ и бюджет, Telegram-канал, сотрудники редакции."));
+  let s, d;
+  try { [s, d] = await Promise.all([api("/api/admin/settings"), api("/api/aj")]); } catch (e) { box.append(h("div", { class: "err" }, e.message)); return; }
+  const pending = await api("/api/admin/pending-credentials").catch(() => []);
+  if (pending.length) {
+    const card = credsCard(pending, "Выданные аккаунты", "Пароли показаны один раз. После кнопки «Я сохранил» их не увидит никто, даже администратор.");
+    card.append(h("div", { class: "row" }, h("button", { class: "btn amber", onclick: async () => {
+      if (!(await ask("Убрать пароли?", "Убедитесь, что скопировали их: восстановить будет нельзя.", "Я сохранил", false))) return;
+      await api("/api/admin/pending-credentials", { method: "DELETE" }); card.remove(); toast("Пароли убраны"); } }, "Я сохранил")));
+    box.append(card);
+  }
+  const B = d.budget;
+  const key = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: s.openai_key_set ? `Ключ задан (…${s.openai_key_tail}). Введите новый, чтобы заменить` : "sk-…" });
+  const model = h("select", { class: "inp" }, ...Object.entries(B.models).map(([k, l]) => h("option", { value: k, selected: k === B.model }, l)));
+  const lim = h("input", { class: "inp", type: "number", min: 0, step: 5, value: B.limit });
+  const testOut = h("span", { class: "note" });
+  const saveAi = async () => {
+    try {
+      if (key.value) await api("/api/admin/settings", { method: "PUT", body: { openai_key: key.value } });
+      await api("/api/aj/settings", { method: "PUT", body: { model: model.value, limit_usd: +lim.value } });
+      key.value = ""; toast("Сохранено"); viewAdminJournal();
+    } catch (e) { toast(e.message, true); }
+  };
+  const tgBox = h("div", { class: "sheet" });
+  box.append(h("div", { class: "two" },
+    h("div", { class: "sheet" }, h("h3", { style: "font-size:22px;margin-bottom:12px" }, "ИИ и бюджет"),
+      h("label", { class: "field" }, h("span", {}, "API-ключ OpenAI. Хранится зашифрованным, наружу не отдаётся"), key),
+      h("div", { class: "two", style: "gap:12px" }, h("label", { class: "field" }, h("span", {}, "Модель редакции"), model), h("label", { class: "field" }, h("span", {}, "Бюджет редакции, $ в месяц"), lim)),
+      h("p", { class: "note" }, `Потрачено в этом месяце: ${nf(B.spent, 2)} $ из ${nf(B.limit, 0)} $. ` + (B.paused ? "Редакция на паузе." : "Редакция работает.")),
+      h("div", { class: "row" }, h("button", { class: "btn", onclick: saveAi }, "Сохранить"),
+        h("button", { class: "btn ghost", onclick: async () => { await api("/api/aj/settings", { method: "PUT", body: { paused: !B.paused } }); viewAdminJournal(); } }, B.paused ? "Снять с паузы" : "Поставить на паузу"),
+        h("button", { class: "btn ghost", onclick: async () => { testOut.textContent = "Проверяю…"; const r = await api("/api/admin/test", { method: "POST" }); testOut.textContent = r.ok ? "Связь с OpenAI есть" : "Ошибка: " + r.error; } }, "Проверить связь"), testOut)),
+    tgBox));
+  ajTgPanel(tgBox);
+  const users = await api("/api/admin/users");
+  box.append(h("div", { class: "section-title row", style: "justify-content:space-between" }, "Сотрудники редакции",
+      h("button", { class: "btn small", onclick: newUserDialog }, icon("plus"), "Добавить сотрудника")),
+    h("table", { class: "list" }, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Роль"), h("th", {}, "Статус"), h("th", {}, "")),
+      ...users.map(x => h("tr", {}, h("td", {}, x.login), h("td", {}, x.role === "admin" ? "главный редактор" : "редактор"),
+        h("td", {}, x.disabled ? "заблокирован" : "активен"),
+        h("td", {}, h("div", { class: "row" },
+          h("button", { class: "btn ghost small", onclick: () => renameUser(x) }, "Сменить логин"),
+          h("button", { class: "btn ghost small", onclick: () => resetPw(x) }, "Новый пароль"),
+          x.id !== S.user.id ? h("button", { class: "btn ghost small", onclick: async () => { await api("/api/admin/users/" + x.id, { method: "PUT", body: { disabled: !x.disabled } }); viewAdminJournal(); } }, x.disabled ? "Разблокировать" : "Заблокировать") : null))))));
+  const mrow = k => { const m = s.models[k], f = {}; const inp = (n, w = 90) => f[n] = h("input", { value: m[n], style: `width:${w}px` });
+    return [h("tr", {}, h("td", {}, m.label ? m.label.split(" — ")[0] : k), h("td", {}, inp("id", 150)), h("td", {}, inp("in", 64)), h("td", {}, inp("cached", 64)), h("td", {}, inp("out", 64))), f]; };
+  const [rs, fs] = mrow("sol"), [ra, fa] = mrow("astra");
+  box.append(h("details", { class: "sheet", style: "margin-top:18px" }, h("summary", { style: "cursor:pointer" }, "Модели и цены, $ за 1 млн токенов"),
+    h("table", { class: "list" }, h("tr", {}, h("th", {}, ""), h("th", {}, "ID модели"), h("th", {}, "Вход"), h("th", {}, "Кэш"), h("th", {}, "Выход")), rs, ra),
+    h("p", { class: "note" }, "Цены нужны для учёта бюджета. Когда выйдут новые модели, поменяйте ID и цены."),
+    h("button", { class: "btn", onclick: async () => { try {
+      await api("/api/admin/settings", { method: "PUT", body: { models: { sol: { ...s.models.sol, id: fs.id.value, in: +fs.in.value, cached: +fs.cached.value, out: +fs.out.value }, astra: { ...s.models.astra, id: fa.id.value, in: +fa.in.value, cached: +fa.cached.value, out: +fa.out.value } } } });
+      toast("Сохранено"); } catch (e) { toast(e.message, true); } } }, "Сохранить цены")));
+  const usage = await api("/api/admin/usage").catch(() => []);
+  if (usage.length) box.append(h("div", { class: "section-title" }, "Расход за месяц"),
+    h("table", { class: "list" }, h("tr", {}, h("th", {}, "День"), h("th", {}, "Модель"), h("th", {}, "Тип"), h("th", {}, "Запросов"), h("th", {}, "Сумма")),
+      ...usage.map(r => h("tr", {}, h("td", {}, r.day), h("td", {}, r.model), h("td", {}, r.kind), h("td", {}, r.n), h("td", {}, usd(r.cost))))));
+}
+
+async function ajTgPanel(box, autoCheck = false) {
   let st;
   try { st = await api("/api/aj/telegram"); } catch (e) { return ajFill(box, h("p", { class: "err" }, e.message)); }
-  const tok = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: st.token ? "токен сохранён — введите новый, чтобы заменить" : "токен от @BotFather" });
+  const tok = h("input", { class: "inp", type: "password", autocomplete: "off", placeholder: st.token ? "Токен сохранён. Введите новый, чтобы заменить" : "токен от @BotFather, вида 123456:ABC…" });
   const chat = h("input", { class: "inp", placeholder: "@имя_канала", value: st.chat });
   const auto = h("input", { type: "checkbox", checked: st.auto });
-  const out = h("p", { class: "muted" });
+  const out = h("p", { class: "note" });
+  const check = async () => {
+    out.textContent = "Проверяю…";
+    try { const r = await api("/api/aj/telegram/check", { method: "POST" });
+      out.textContent = `Бот ${r.bot}` + (r.chat ? `, канал «${r.chat}»: ` + (r.can_post ? "может публиковать." : "не может публиковать — дайте боту право публикации в настройках канала.") : ". Канал не задан."); }
+    catch (e) { out.textContent = e.message; } };
+  const msg = h("textarea", { class: "inp", rows: 3, maxlength: 4000, placeholder: "Свой пост в канал: анонс, поправка, объявление" });
+  const posts = h("div");
+  const paintPosts = list => ajFill(posts, list.length ? h("table", { class: "list" },
+    h("tr", {}, h("th", {}, "Выпуск"), h("th", {}, "В канале"), h("th", {}, "")),
+    ...list.map(p => h("tr", {}, h("td", {}, h("a", { href: "/i/" + p.id, target: "_blank", rel: "noopener" }, p.title)),
+      h("td", {}, p.tg_message_id ? fmtWhen(p.tg_at) : "нет"),
+      h("td", {}, h("div", { class: "row" },
+        h("button", { class: "btn ghost small", onclick: async () => {
+          if (p.tg_message_id && !(await ask("Опубликовать ещё раз?", "Выпуск уже есть в канале. Появится второй пост.", "Опубликовать", false))) return;
+          try { await api(`/api/aj/issues/${p.id}/telegram` + (p.tg_message_id ? "?force=true" : ""), { method: "POST" }); toast("Опубликовано в канале"); ajTgPanel(box); } catch (e) { toast(e.message, true); } } },
+          p.tg_message_id ? "Ещё раз" : "Опубликовать"),
+        p.tg_message_id ? h("button", { class: "btn ghost small", onclick: async () => {
+          if (!(await ask("Убрать пост из канала?", "Telegram позволяет боту удалять посты не старше 48 часов."))) return;
+          try { await api(`/api/aj/issues/${p.id}/telegram`, { method: "DELETE" }); toast("Пост убран из канала"); ajTgPanel(box); } catch (e) { toast(e.message, true); } } }, "Убрать") : null)))))
+    : h("p", { class: "note" }, "Готовых выпусков пока нет."));
+  paintPosts(st.posts || []);
+  const ready = st.token && st.chat;
   ajFill(box,
-    h("p", { class: "aj-sub" }, "Бот публикует готовый выпуск в канал: фото, заголовок, «Коротко», надёжность и ссылку. "
-      + (st.public ? `Ссылки ведут на открытый сайт ${st.base_url || ""}.` : "Это сервер Лоцмана: ссылки ведут на страницы, открытые только после входа. Для читателей канал подключают на сервере редакции.")),
-    h("ol", { class: "aj-sub" }, h("li", {}, "В Telegram у @BotFather создайте бота и скопируйте токен."), h("li", {}, "Добавьте бота администратором канала с правом публиковать.")),
-    h("label", {}, "Токен бота ", tok), h("label", {}, "Канал ", chat),
-    h("label", { class: "chk" }, auto, " Публиковать каждый готовый выпуск сам"),
-    h("div", { class: "aj-order-foot" },
-      h("button", { class: "btn amber small", onclick: async () => {
+    h("h3", { style: "font-size:22px;margin-bottom:12px" }, "Telegram-канал"),
+    h("p", { class: "note", style: "margin-top:0" }, ready ? "Бот подключён. " + (st.auto ? "Каждый готовый выпуск уходит в канал сам." : "Выпуски публикуются вручную кнопкой ниже.")
+      : "Как подключить: в Telegram у @BotFather создайте бота командой /newbot и скопируйте токен; добавьте бота администратором канала с правом публиковать; впишите токен и канал сюда."),
+    h("label", { class: "field" }, h("span", {}, "Токен бота. Хранится зашифрованным, наружу не отдаётся"), tok),
+    h("label", { class: "field" }, h("span", {}, "Канал"), chat),
+    h("label", { class: "row", style: "margin-bottom:12px" }, auto, "Публиковать каждый готовый выпуск автоматически"),
+    st.public ? null : h("p", { class: "note" }, "Это не сервер редакции: ссылки в постах будут вести на закрытые страницы."),
+    h("div", { class: "row" },
+      h("button", { class: "btn", onclick: async () => {
         const body = { chat: chat.value.trim(), auto: auto.checked };
         if (tok.value.trim()) body.token = tok.value.trim();
-        try { await api("/api/aj/telegram", { method: "PUT", body }); tok.value = ""; toast("Сохранено"); } catch (e) { toast(e.message, true); } } }, "Сохранить"),
-      h("button", { class: "btn ghost small", onclick: async () => {
-        out.textContent = "Проверяю…";
-        try { const r = await api("/api/aj/telegram/check", { method: "POST" });
-          out.textContent = `Бот ${r.bot}` + (r.chat ? ` · канал «${r.chat}» · ` + (r.can_post ? "может публиковать" : "НЕ может публиковать — дайте право в настройках канала") : " · канал не задан"); }
-        catch (e) { out.textContent = e.message; } } }, "Проверить")),
-    out);
+        try { await api("/api/aj/telegram", { method: "PUT", body }); toast("Сохранено"); ajTgPanel(box, true); } catch (e) { toast(e.message, true); } } }, "Сохранить"),
+      st.token ? h("button", { class: "btn ghost", onclick: check }, "Проверить бота") : null),
+    out,
+    ready ? h("div", { class: "field", style: "margin-top:14px" }, h("span", {}, "Пост в канал"), msg,
+      h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "btn ghost small", onclick: async () => {
+        if (!msg.value.trim()) return msg.focus();
+        if (!(await ask("Отправить в канал?", "Пост увидят все подписчики.", "Отправить", false))) return;
+        try { await api("/api/aj/telegram/send", { method: "POST", body: { text: msg.value } }); msg.value = ""; toast("Пост в канале"); } catch (e) { toast(e.message, true); } } }, "Отправить"))) : null,
+    ready ? h("div", { class: "field", style: "margin-top:14px" }, h("span", {}, "Выпуски"), posts) : null);
+  if (autoCheck && st.token) check();
 }
 
 const ajPct = x => x == null ? "—" : (x >= 0 ? "+" : "") + nf(x * 100, 1) + "%";

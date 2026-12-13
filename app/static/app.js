@@ -1501,7 +1501,7 @@ function renameUser(x) {
 }
 function credsCard(list, title, note) {
   const line = x => `${x.login}  ${x.password}`;
-  const all = () => "Лоцман — https://lotsmanai.com\n" + list.map(x => `логин: ${x.login}  пароль: ${x.password}`).join("\n");
+  const all = () => (S.mode === "journal" ? "А ты знал? — " + location.origin + "/redaction" : "Лоцман — https://lotsmanai.com") + "\n" + list.map(x => `логин: ${x.login}  пароль: ${x.password}`).join("\n");
   const copy = async (t, msg) => { try { await navigator.clipboard.writeText(t); toast(msg); } catch (_) { toast("Не получилось скопировать — выделите вручную", true); } };
   return h("div", { class: "sheet creds" }, h("b", {}, title), h("p", { class: "note" }, note),
     h("table", { class: "list" }, ...list.map(x => h("tr", {}, h("td", {}, x.login), h("td", {}, h("code", {}, x.password)),
@@ -1514,7 +1514,7 @@ function newUserDialog() {
   const cb = Object.fromEntries(Object.keys(CAB_NAMES).map(c => [c, h("input", { type: "checkbox", checked: c === S.cab })]));
   modal("Новый пользователь", h("div", {},
     h("label", { class: "field" }, h("span", {}, "Логин — латиница, цифры, точка, дефис"), login),
-    h("div", { class: "field" }, h("span", {}, "Кабинеты"), h("div", { class: "row" }, ...Object.keys(CAB_NAMES).map(c => h("label", { class: "row", style: "gap:6px" }, cb[c], CAB_NAMES[c])))),
+    S.mode === "journal" ? null : h("div", { class: "field" }, h("span", {}, "Кабинеты"), h("div", { class: "row" }, ...Object.keys(CAB_NAMES).map(c => h("label", { class: "row", style: "gap:6px" }, cb[c], CAB_NAMES[c])))),
     h("p", { class: "note" }, "Пароль придумает система и покажет один раз. Пользователь сменит его в «Аккаунте».")), close => [
     h("button", { class: "btn ghost", onclick: close }, "Отмена"),
     h("button", { class: "btn amber", onclick: async () => {
@@ -1531,6 +1531,7 @@ function newUserDialog() {
 }
 
 async function viewAdmin() {
+  if (S.mode === "journal") return viewAdminJournal();
   const box = pageWrap(pageHead("Админка", "Ключи, лимиты, пользователи, методики и источники новостей.", h("a", { class: "btn ghost", href: "#/code" }, icon("code"), "Код системы")));
   let s; try { s = await api("/api/admin/settings"); } catch (e) { box.append(h("div", { class: "err" }, e.message)); return; }
   const pending = await api("/api/admin/pending-credentials").catch(() => []);

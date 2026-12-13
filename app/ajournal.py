@@ -2458,6 +2458,10 @@ class TgIn(BaseModel):
     auto: Optional[bool] = None
 
 
+class TgSendIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
 class ScoutIn(BaseModel):
     ru_share: Optional[float] = Field(default=None, ge=0.5, le=1)
     on: Optional[bool] = None
@@ -2881,7 +2885,21 @@ def mount(app, current_user, admin_user):
 
     @app.get("/api/aj/telegram")
     def aj_tg_get(u=Depends(admin_user)):
-        return ajpub.tg_status()
+        st = ajpub.tg_status()
+        st["posts"] = db.q("SELECT id, title, published_at, tg_message_id, tg_at FROM aj_issues ORDER BY published_at DESC LIMIT 30")
+        return st
+
+    @app.post("/api/aj/telegram/send")
+    def aj_tg_send(b: TgSendIn, u=Depends(admin_user)):
+        """Свой пост в канал из админки: объявление, анонс, поправка. Простой текст, без разметки."""
+        chat = db.get_setting("aj_tg_chat")
+        if not chat:
+            raise HTTPException(400, "Не задан канал Telegram")
+        try:
+            res = ajpub.tg_call("sendMessage", {"chat_id": chat, "text": b.text.strip()})
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"message_id": res.get("message_id")}
 
     @app.put("/api/aj/telegram")
     def aj_tg_set(b: TgIn, u=Depends(admin_user)):
@@ -2921,6 +2939,19 @@ def mount(app, current_user, admin_user):
             return {"message_id": ajpub.post_issue(iid, force=force)}
         except ValueError as e:
             raise HTTPException(400, str(e))
+
+    @app.delete("/api/aj/issues/{iid}/telegram")
+    def aj_tg_unpost(iid: int, u=Depends(admin_user)):
+        """Убрать пост выпуска из канала. Telegram даёт удалять посты бота не старше 48 часов."""
+        i = db.one("SELECT tg_message_id FROM aj_issues WHERE id=?", (iid,))
+        if not i or not i["tg_message_id"]:
+            raise HTTPException(404, "Этот выпуск не публиковался в канале")
+        try:
+            ajpub.tg_call("deleteMessage", {"chat_id": db.get_setting("aj_tg_chat"), "message_id": i["tg_message_id"]})
+        except ValueError as e:
+            raise HTTPException(400, str(e) + ". Пост старше 48 часов удалите в самом канале.")
+        db.run("UPDATE aj_issues SET tg_message_id=NULL, tg_at=NULL WHERE id=?", (iid,))
+        return {"ok": True}
 
     @app.put("/api/aj/settings")
     def aj_settings(b: AjSettings, u=Depends(admin_user)):
