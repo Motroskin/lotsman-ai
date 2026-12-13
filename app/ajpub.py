@@ -145,7 +145,7 @@ CSS = """
 *{box-sizing:border-box}body{margin:0;background:var(--field);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Onest,system-ui,sans-serif}
 a{color:inherit}.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
 header.mast{padding:56px 0 28px;border-bottom:1px solid var(--line)}
-.mast h1{font:700 clamp(44px,8vw,88px)/.95 Georgia,"Times New Roman",serif;letter-spacing:-.02em;margin:0}
+.mast h1{margin:0;line-height:0}.mast h1 img{width:min(560px,100%);height:auto}
 .mast p{max-width:640px;color:var(--ink2);margin:14px 0 0;font-size:17px}
 .mast nav{display:flex;gap:18px;margin-top:18px;font-size:14px}.mast nav a{color:var(--ink2);text-decoration:none}.mast nav a:hover{color:var(--ink)}
 .lead{display:grid;grid-template-columns:1.25fr 1fr;gap:32px;padding:40px 0;border-bottom:1px solid var(--line);text-decoration:none}
@@ -183,6 +183,11 @@ def _img(iid):
     return f'<img src="/i/img/{m["id"]}" alt="{E(m.get("caption") or "")}" loading="lazy">' if m else ""
 
 
+ICONS = ('<link rel="icon" type="image/png" sizes="32x32" href="/static/brand/mark-32.png">'
+         '<link rel="icon" type="image/png" sizes="64x64" href="/static/brand/mark-64.png">'
+         '<link rel="apple-touch-icon" href="/static/brand/mark-180.png">')
+
+
 def front():
     rows = db.q("SELECT id, title, short, lead, trust, published_at FROM aj_issues ORDER BY published_at DESC LIMIT 60")
     tg = db.get_setting("aj_tg_chat") or ""
@@ -200,9 +205,9 @@ def front():
         parts.append('<p class="empty">Первый выпуск готовится. Редакция расследует — скоро здесь будет текст.</p>')
     return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{E(TITLE)} — журнал расследований</title><meta name="description" content="Журнал расследований по открытым данным: каждый факт сверен с источником.">
-<meta name="theme-color" content="#F7F6F2"><link rel="icon" href="/static/favicon.svg"><style>{CSS}</style></head><body>
-<header class="mast"><div class="wrap"><h1>{E(TITLE)}</h1>
-<p>Журнал расследований по открытым данным. Детектив считает модель мира, Журналист проверяет её реальностью и правом, Ева сверяет каждый факт с первоисточником.</p>
+<meta name="theme-color" content="#F7F6F2">{ICONS}<meta property="og:image" content="{E(base_url())}/static/brand/avatar-1024.png"><style>{CSS}</style></head><body>
+<header class="mast"><div class="wrap"><h1><img src="/static/brand/logo.png" alt="{E(TITLE)}" width="560" height="187"></h1>
+<p>Журнал расследований по открытым данным. Ева задаёт вопрос, Детектив и Экономист считают модели мира и рынка, Журналист проверяет их реальностью и правом, а каждый факт сверяется с первоисточником.</p>
 <nav>{tg_link}<a href="/redaction">Для редакции</a></nav></div></header>
 <main class="wrap">{''.join(parts)}</main>
 <footer><div class="wrap"><p>Только открытые источники и методики. Компании — в любой глубине, люди — только в публичной роли. Каждое утверждение помечено: факт, расчёт, прогноз или версия, со ссылкой.</p>
@@ -226,6 +231,7 @@ def mount(app, current_user, static_dir):
     def pub_redaction():
         page = (static_dir / "index.html").read_text(encoding="utf-8")
         page = re.sub(r"<title>.*?</title>", f"<title>{E(TITLE)} — редакция</title>", page, count=1)
+        page = re.sub(r'<link rel="icon"[^>]*>', ICONS, page, count=1)
         return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
     @app.get("/i/{iid}", include_in_schema=False)

@@ -155,7 +155,7 @@ function modal(title, body, actions) {
 }
 function brand(onclick) {
   const name = S.mode === "journal" ? "А ты знал?" : "Лоцман";
-  return h(onclick ? "button" : "div", { class: "brand", onclick, "aria-label": name + " — на главную" }, h("img", { src: "/static/favicon.svg", alt: "" }), h("span", {}, name));
+  return h(onclick ? "button" : "div", { class: "brand", onclick, "aria-label": name + " — на главную" }, h("img", { src: S.mode === "journal" ? "/static/brand/mark-64.png" : "/static/favicon.svg", alt: "" }), h("span", {}, name));
 }
 
 /* ---------- главная и вход ---------- */
@@ -176,7 +176,7 @@ function renderRedactionLogin(st) {
   document.title = "А ты знал? — редакция";
   const card = h("div", { class: "authcard", id: "auth" });
   $app.replaceChildren(h("div", { class: "landing redaction-login" },
-    h("header", { class: "topbar" }, h("a", { href: "/", class: "brand" }, h("img", { src: "/static/favicon.svg", alt: "" }), h("span", {}, "А ты знал?")), h("span", { class: "grow" }),
+    h("header", { class: "topbar" }, h("a", { href: "/", class: "brand" }, h("img", { src: "/static/brand/mark-64.png", alt: "" }), h("span", {}, "А ты знал?")), h("span", { class: "grow" }),
       h("a", { class: "btn onDark", href: "/" }, "К выпускам")),
     h("section", { class: "lsec" }, h("h2", {}, "Вход для редакции"), h("p", {}, "Дела, серии, уроки и настройки редакции. Читателям вход не нужен — выпуски открыты на главной."), card)));
   fillAuth(card, st, st.setup_needed ? "setup" : "login");

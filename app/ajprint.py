@@ -565,9 +565,9 @@ def render(iid, offline=False, public=False):
     script = "" if offline else '<script src="/static/ajprint.js?v=2"></script>'
     return f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title} — А ты знал?</title><style>{CSS}</style></head>
+<title>{title} — А ты знал?</title>{'' if offline else '<link rel="icon" type="image/png" href="/static/brand/mark-64.png">'}<style>{CSS}</style></head>
 <body>
-{'' if offline else f'<nav class="tools" aria-label="Действия с выпуском"><div class="in"><b>А ты знал?</b>{links}</div></nav>'}
+{'' if offline else f'<nav class="tools" aria-label="Действия с выпуском"><div class="in"><b><img src="/static/brand/mark-64.png" alt="" width="22" height="22" style="vertical-align:-5px;margin-right:6px">А ты знал?</b>{links}</div></nav>'}
 <main>
 <div class="mast"><span>А ты знал?</span><span>Журнал расследований · {ru_date(i['published_at'])}</span></div>
 <header class="cover">
