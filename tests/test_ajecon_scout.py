@@ -113,3 +113,32 @@ def test_ideas_api_admin_only(admin, users):
     r = admin.get("/api/aj/market/check", params={"symbol": "moex:NVTK"}).json()
     assert r["ok"] is False and "сеть" in r["error"]
     db.run("DELETE FROM settings WHERE key IN ('aj_scout','aj_scout_auto','aj_scout_every_h')")
+
+
+def test_ru_root_trusted_only_with_matching_fingerprint(monkeypatch, tmp_path):
+    """Корень Минцифры принимается только при совпадении отпечатка, а доверие к нему — только в контексте для ISS."""
+    import hashlib
+    import ssl
+    der = b"fake-certificate-bytes-for-test"
+    pem = ssl.DER_cert_to_PEM_cert(der)
+    try:
+        ajecon._root_pem(pem.encode())
+        raise AssertionError("чужой сертификат принят")
+    except ValueError:
+        pass
+    monkeypatch.setattr(ajecon, "RU_ROOT_SHA256", hashlib.sha256(der).hexdigest())
+    assert ajecon._root_pem(pem.encode()) == pem and ajecon._root_pem(der) == pem
+    tried = []
+
+    def download(url):
+        tried.append(url)
+        if url.startswith("https"):
+            raise OSError("нет связи")
+        return b"\xff" + der if len(tried) == 1 else pem.encode()
+    monkeypatch.setattr(ajecon, "_ctx", {"moex": None})
+    monkeypatch.setattr(ajecon.db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(ajecon.ssl.SSLContext, "load_verify_locations", lambda self, **k: None)
+    ctx = ajecon.moex_context(download=download)
+    assert isinstance(ctx, ssl.SSLContext) and tried == list(ajecon.RU_ROOT_URLS)
+    assert (tmp_path / "certs" / "russian_trusted_root_ca.pem").read_text() == pem
+    assert ajecon.moex_context() is ctx, "контекст кэшируется"

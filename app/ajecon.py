@@ -8,12 +8,16 @@ Stooq — запасной источник для бумаг США. Резки
 yahoo:NVDA, yahoo:BZ=F (фьючерс на Brent), stooq:NVDA (бумага США).
 """
 import csv
+import hashlib
 import io
 import json
 import math
 import re
+import ssl
 import statistics
+import threading
 import time
+from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -38,8 +42,60 @@ def init():
     db.conn().executescript(SCHEMA)
 
 
-def _get(url, timeout=20, limit=4_000_000):
-    with urlopen(Request(url, headers={"User-Agent": UA, "Accept": "*/*"}), timeout=timeout) as r:  # noqa: S310 — только https бирж
+# Мосбиржа (iss.moex.com) работает на сертификате Национального УЦ Минцифры. Его корню доверяем ТОЛЬКО в запросах
+# к ISS и только после сверки отпечатка; системное хранилище сервера не меняется.
+RU_ROOT_SHA256 = "d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31"   # Russian Trusted Root CA, до 27.02.2032
+RU_ROOT_URLS = ("https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt",
+                "http://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt")   # файл проверяется по отпечатку, канал не важен
+_ctx = {"moex": None}
+_ctx_lock = threading.Lock()
+
+
+def _root_pem(data):
+    """PEM корня Минцифры, если отпечаток совпал; иначе ValueError."""
+    text = data.decode("ascii", "ignore") if isinstance(data, bytes) else data
+    if "BEGIN CERTIFICATE" in text:
+        der = ssl.PEM_cert_to_DER_cert(text[text.index("-----BEGIN CERTIFICATE-----"):text.index("-----END CERTIFICATE-----") + 25])
+    else:
+        der = data
+    if hashlib.sha256(der).hexdigest() != RU_ROOT_SHA256:
+        raise ValueError("отпечаток сертификата Минцифры не совпал — не доверяем")
+    return ssl.DER_cert_to_PEM_cert(der)
+
+
+def moex_context(download=None):
+    """SSL-контекст для ISS: стандартные корни + проверенный корень Минцифры. Файл кэшируется в данных сервера."""
+    with _ctx_lock:
+        if _ctx["moex"]:
+            return _ctx["moex"]
+        path = Path(db.DATA_DIR) / "certs" / "russian_trusted_root_ca.pem"
+        pem = None
+        if path.exists():
+            try:
+                pem = _root_pem(path.read_bytes())
+            except ValueError:
+                pem = None
+        if not pem:
+            last = None
+            for url in RU_ROOT_URLS:
+                try:
+                    raw = (download or (lambda u: _get(u, limit=200_000)))(url)
+                    pem = _root_pem(raw)
+                    break
+                except Exception as e:  # noqa: BLE001 — пробуем следующий адрес
+                    last = e
+            if not pem:
+                raise ValueError(f"Не удалось получить проверенный сертификат Минцифры: {last}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(pem)
+        ctx = ssl.create_default_context()
+        ctx.load_verify_locations(cadata=pem)
+        _ctx["moex"] = ctx
+        return ctx
+
+
+def _get(url, timeout=20, limit=4_000_000, context=None):
+    with urlopen(Request(url, headers={"User-Agent": UA, "Accept": "*/*"}), timeout=timeout, context=context) as r:  # noqa: S310 — только https бирж
         data = r.read(limit + 1)
     if len(data) > limit:
         raise ValueError("слишком большой ответ")
@@ -56,7 +112,7 @@ def parse_symbol(s):
 # ---------- источники ----------
 
 def _moex(code, index=False, fetch=None, days=DAYS):
-    fetch = fetch or _get
+    fetch = fetch or (lambda u: _get(u, context=moex_context()))
     market, board = ("index", "SNDX") if index else ("shares", "TQBR")
     start_d = (date.today() - timedelta(days=int(days * 1.5))).isoformat()
     rows, start = {}, 0
