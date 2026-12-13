@@ -8,7 +8,8 @@ const AJ_PH = { brief: "Постановка", study: "Учёба", law: "Пра
   write: "Текст", review: "Редактура", art: "Фото", done: "Выпуск" };
 const ajRead = id => "/journal/" + id;
 const ajPlain = t => String(t || "").replace(/\[(факт|расчёт|прогноз|версия)\]\s*/gi, "").replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1").replace(/\*\*/g, "");
-const AJ_WHO = { detective: ["Детектив", "Д"], journalist: ["Журналист", "Ж"], eva: ["Ева", "Е"], system: ["Редакция", "·"] };
+const AJ_WHO = { detective: ["Детектив", "Д"], journalist: ["Журналист", "Ж"], eva: ["Ева", "Е"], economist: ["Экономист", "Э"], scout: ["Поисковик", "П"], system: ["Редакция", "·"] };
+const AJ_CREW = ["eva", "detective", "economist", "journalist"];
 const AJ_STATUS = { queued: "в очереди", active: "в работе", done: "выпущено", failed: "сбой", stopped: "остановлено" };
 Object.assign(ICONS, {
   quill: '<path d="M20 4c-6 0-11 4.5-12.5 11L6 20"/><path d="M20 4c0 6-4 10-9.5 11"/><path d="M8.5 15.5 12 12"/>',
@@ -102,6 +103,7 @@ async function viewJournal() {
       h("div", { class: "aj-series-list" }, ...d.series.map(x => h("a", { class: "aj-series-card", href: "#/journal/series/" + x.id },
         h("b", {}, x.target), h("small", {}, `выпусков ${x.issues}` + (x.topics ? ` · тем ждёт ${x.topics}` : "") + " · "
           + ({ active: x.auto ? "Ева ведёт сама" : "ждёт выбора темы", done: "завершена", stopped: "остановлена" }[x.status] || x.status)))))) : null,
+    ajIdeasBlock(),
     d.forecasts.latest.length ? h("section", { class: "aj-sec" }, h("h2", {}, "Прогнозы редакции"),
       h("p", { class: "aj-sub" }, `Ждут срока: ${d.forecasts.open} · сбылись: ${d.forecasts.hit} · не сбылись: ${d.forecasts.miss}`
         + (d.forecasts.hit + d.forecasts.miss ? ` · точность ${Math.round(d.forecasts.hit / (d.forecasts.hit + d.forecasts.miss) * 100)}%` : "")
@@ -121,6 +123,38 @@ async function viewJournal() {
     past.length ? h("section", { class: "aj-sec" }, h("h2", {}, "Архив дел"), ...past.map(ajCaseCard)) : null);
   if (active.length) AJ.timer = setInterval(() => { if (!document.hidden && location.hash.replace(/\/$/, "") === "#/journal") viewJournalSoft(); }, 8000);
 }
+function ajIdeasBlock() {
+  const sec = h("section", { class: "aj-sec aj-scout" });
+  const paint = async () => {
+    let d;
+    try { d = await api("/api/aj/ideas"); } catch (e) { return sec.replaceChildren(); }
+    const S_ = d.settings, hot = d.ideas.filter(i => i.status === "hot"), cold = d.ideas.filter(i => i.status === "cold");
+    if (!d.admin && !d.ideas.length) return sec.replaceChildren();
+    const set = body => api("/api/aj/scout", { method: "PUT", body }).then(paint);
+    const every = h("input", { class: "inp", type: "number", min: 0.5, max: 48, step: 0.5, value: S_.every_h, title: "Раз в сколько часов Поисковик листает новости" });
+    every.onchange = () => set({ every_h: +every.value || 3 });
+    const idea = i => h("div", { class: "aj-idea" + (i.status === "hot" ? " hot" : "") },
+      h("b", {}, i.title), i.hook ? h("span", {}, i.hook) : null,
+      h("small", {}, [`интерес ${nf(i.score, 1)} из 5`, i.links.length ? "связка со старой идеей" : null, i.vector ? "вектор: " + i.vector : null].filter(Boolean).join(" · ")),
+      h("div", { class: "row" }, ...i.sources.slice(0, 3).map(x => h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer", title: x.what }, (x.date || "источник"))),
+        d.admin ? h("button", { class: "btn sm", onclick: async () => { const r = await api(`/api/aj/ideas/${i.id}/take`, { method: "POST" }); go("#/journal/case/" + r.case_id); } }, "Взять в работу") : null,
+        d.admin && i.status === "hot" ? h("button", { class: "btn ghost sm", onclick: () => api(`/api/aj/ideas/${i.id}/drop`, { method: "POST" }).then(paint) }, "В запас") : null));
+    sec.replaceChildren(
+      h("h2", {}, h("span", { class: "aj-own w-scout" }, "П"), "Поисковик"),
+      h("p", { class: "aj-sub" }, "Пока редакция свободна, Поисковик листает новости и приносит идеи; Ева оценивает интерес. "
+        + "Неинтересное неделю лежит в запасе и участвует в поиске связок — так интересное находится сквозь время."
+        + (S_.last ? ` Последний заход: ${fmtWhen(S_.last)}.` : "")),
+      d.admin ? h("div", { class: "aj-scout-set" },
+        h("label", {}, h("input", { type: "checkbox", checked: S_.on, onchange: e => set({ on: e.target.checked }) }), " ищет"),
+        h("label", {}, "раз в ", every, " ч"),
+        h("label", {}, h("input", { type: "checkbox", checked: S_.auto, onchange: e => set({ auto: e.target.checked }) }), ` Ева сама берёт лучшую (до ${S_.daily} в сутки)`),
+        h("button", { class: "btn ghost sm", onclick: () => api("/api/aj/scout/run", { method: "POST" }).then(() => { toast("Поисковик начнёт, как только редакция освободится"); paint(); }) }, "Искать сейчас")) : null,
+      hot.length ? h("div", { class: "aj-ideas" }, ...hot.map(idea)) : h("p", { class: "aj-empty" }, "Горячих идей пока нет."),
+      cold.length ? h("details", {}, h("summary", {}, `В запасе · ${cold.length}`), h("div", { class: "aj-ideas" }, ...cold.map(idea))) : null);
+  };
+  paint();
+  return sec;
+}
 async function viewJournalSoft() { if (!document.querySelector(".aj textarea:focus")) viewJournal(); }
 
 function ajOrderBox(d) {
@@ -136,7 +170,7 @@ function ajOrderBox(d) {
   const lim = h("input", { class: "inp", type: "number", min: 0, step: 10, value: B.limit, title: "Месячный бюджет редакции, $" });
   lim.onchange = () => api("/api/aj/settings", { method: "PUT", body: { limit_usd: +lim.value || 0 } }).then(() => toast("Бюджет сохранён"));
   return h("section", { class: "aj-order" },
-    h("div", { class: "aj-order-head" }, h("b", {}, "Заказ в редакцию"), seg),
+    h("div", { class: "aj-order-head" }, h("b", {}, "Заказ в редакцию"), S.mode === "journal" ? null : seg),
     ta,
     h("div", { class: "aj-order-foot" },
       d.admin ? h("label", {}, "Модель ", model) : null, d.admin ? h("label", {}, "Бюджет в месяц, $ ", lim) : null,
@@ -178,12 +212,14 @@ async function ajTgPanel(box) {
     out);
 }
 
+const ajPct = x => x == null ? "—" : (x >= 0 ? "+" : "") + nf(x * 100, 1) + "%";
+
 function ajCaseCard(c) {
   const p = c.progress;
   return h("a", { class: "aj-case", href: "#/journal/case/" + c.id },
     h("div", { class: "aj-case-top" }, h("b", {}, c.title),
       c.status === "active" ? h("span", { class: "aj-mini", title: "Сейчас работает: " + AJ_WHO[AJ_LEAD[c.phase] || "eva"][0] },
-        ...["eva", "detective", "journalist"].map(a => h("span", { class: `aj-av sm a-${a}` + (AJ_LEAD[c.phase] === a ? " on" : "") }, AJ_WHO[a][1]))) : null,
+        ...AJ_CREW.map(a => h("span", { class: `aj-av sm a-${a}` + (AJ_LEAD[c.phase] === a ? " on" : "") }, AJ_WHO[a][1]))) : null,
       h("span", { class: "aj-st st-" + c.status }, AJ_STATUS[c.status] || c.status)),
     ajPhaseTrack(c.phase, c.status),
     h("small", {}, `понятия ${p.concepts[0]}/${p.concepts[1]} · модели ${p.models[0]}/${p.models[1]} · поле ${p.field[0]}/${p.field[1]} · ${nf(c.spent, 2)} $`
@@ -192,22 +228,34 @@ function ajCaseCard(c) {
 
 /* ---------- дело: редакция за работой ---------- */
 const AJ_ROLE = {
-  eva: "Метод: план, порядок изучения, проверка. Пускает в новости только после моделей.",
-  detective: "Модель мира: основы, право, расчёт на реальных данных. На время дела — «гендиректор» объекта: решает, как бы поступил при санкциях.",
-  journalist: "Проверка реальности: есть ли уже то, что вывела модель, кто под санкциями. Прогнозы со стороны и текст выпуска.",
+  eva: "Главный редактор и оркестратор: тема и вектор по системе интереса, фильтр, приёмка работы, редактура и короткая версия для Telegram.",
+  detective: "Модель мира: основы, право, расчёт на реальных данных, «гендиректор» объекта. Сам строит прогноз — Монте-Карло с вероятностями.",
+  economist: "Котировки и финансы: резкие движения, странные сделки, экономическая модель классической школы. «Кто мог заработать» — только при сильных доказательствах.",
+  journalist: "Реальность и новости: сверяет их с моделями по времени и логике и возвращает находки Детективу. Пишет текст, берёт графики моделей, подбирает фото.",
+  scout: "Листает новости, пока редакция свободна, и приносит Еве идеи. Неинтересное неделю ждёт связки.",
 };
-const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", field: "journalist", recalc: "detective", verify: "eva", check: "detective", ceo: "detective", forecast: "journalist", write: "journalist", review: "eva", art: "eva" };
-const ajLead = (c, P) => c.phase === "ceo" && (P || {}).ceo ? "journalist" : c.phase === "forecast" && (P || {}).fq_revised && !(P || {}).fc_model_done ? "detective"
-  : c.phase === "forecast" && (P || {}).fc_model_done && !(P || {}).fc_critic ? "eva" : AJ_LEAD[c.phase];
+const AJ_LEAD = { brief: "eva", study: "detective", law: "detective", model: "detective", market: "economist", field: "journalist", match: "journalist", recalc: "detective",
+  verify: "eva", check: "detective", ceo: "detective", approve: "journalist", forecast: "detective", write: "journalist", art: "journalist", review: "eva" };
+const ajLead = (c, P) => { P = P || {};
+  if (c.phase === "ceo" && P.ceo) return "journalist";
+  if (c.phase === "check" && P.det_checked) return "economist";
+  if (c.phase === "approve" && "fresh_checked" in P) return "eva";
+  if (c.phase === "forecast") return !P.fq_revised && !P.fc_model_done ? "eva" : P.fc_model_done && !P.fc_critic ? "eva" : "detective";
+  return AJ_LEAD[c.phase]; };
 
 function ajDoing(agent, c, P) {
-  if (c.status === "done") return { t: { eva: "Выпуск проверен и опубликован", detective: "Расчёты сданы в выпуск", journalist: "Выпуск написан" }[agent], on: false };
+  if (c.status === "done") return { t: { eva: "Выпуск проверен и опубликован", detective: "Расчёты и прогнозы сданы в выпуск", journalist: "Выпуск написан", economist: "Рынок и деньги сданы в выпуск" }[agent], on: false };
   if (c.status === "failed" || c.status === "stopped") return { t: "Дело остановлено", on: false };
   if (c.status === "queued") return { t: "Ждёт своей очереди", on: false };
   const todo = k => (P[k] || []).find(x => x.status === "todo");
   const ph = c.phase, lead = ajLead(c, P) === agent;
   const map = {
-    brief: { eva: "Разбирается, что за объект, и составляет план", detective: "Ждёт план от Евы", journalist: "Ждёт план от Евы" },
+    brief: { eva: "Ищет, где тут интересно: выбирает вектор и составляет план", detective: "Ждёт план от Евы", journalist: "Ждёт план от Евы", economist: "Ждёт план от Евы" },
+    market: P.market && P.market.symbols ? { economist: "Строит экономическую модель вместе с Детективом", detective: "Отдал модели Экономисту как входы", eva: "Ждёт, что скажет рынок", journalist: "Ждёт странности рынка, чтобы искать их причины" }
+      : { economist: "Подбирает бумаги и индексы, качает котировки, ищет резкие движения", detective: "Модели посчитаны", eva: "Следит, чтобы показатели были со ссылками", journalist: "Ждёт: в поле — после рынка" },
+    match: { journalist: "Сопоставляет новости с моделями по времени и логике: сходства, различия, пробелы", detective: "Ждёт находки Журналиста", economist: "Ждёт находки по рынку", eva: "Решает, не сменить ли вектор" },
+    approve: "fresh_checked" in P ? { eva: "Утверждает модель для прогноза или возвращает Детективу", journalist: "Проверил свежесть знаний", detective: "Ждёт утверждения модели", economist: "Ждёт утверждения" }
+      : { journalist: "Проверяет, не устарели ли знания: что случилось за последние недели", eva: "Готовится утверждать модель", detective: "Ждёт согласования перед прогнозом", economist: "Ждёт согласования" },
     study: { detective: todo("concepts") ? `Изучает с нуля «${todo("concepts").name}»` : "Дочитывает основы", eva: "Проверяет каждую заметку: основы, а не новости",
       journalist: "Рвётся в поле — Ева не пускает, пока нет модели" },
     law: { detective: todo("law") ? `Читает право: «${todo("law").question}»` : "Сводит правовые рамки", eva: "Следит, чтобы нормы были из первоисточников",
@@ -222,13 +270,16 @@ function ajDoing(agent, c, P) {
       eva: "Следит, чтобы у каждой улики была ссылка" },
     verify: { eva: "Открывает каждый источник: назван ли там участник, есть ли числа, следует ли утверждение из текста", detective: "Ждёт: на неподтверждённые улики опираться нельзя",
       journalist: "Ждёт вердикт по своим уликам" },
-    check: { detective: "Сверяет улики с расчётами и разбирает реестр противоречий", journalist: "Готовит вопросы для прогноза", eva: "Ждёт сверку" },
-    forecast: P.fc_model_done
-      ? { journalist: "Делает точные прогнозы: где перевалки, сколько судов, когда", detective: "Отдал прогнозную модель, смотрит за цифрами", eva: "Следит, чтобы у прогноза были диапазон, вероятность и срок" }
-      : { detective: "Считает прогнозную модель: Монте-Карло по диапазонам", journalist: "Ждёт расчёт, чтобы поставить прогнозы", eva: "Следит, чтобы входы были из заметок и улик" },
-    write: { journalist: "Пишет выпуск", detective: "Передал расчёты Журналисту", eva: "Готовит чек-лист редактуры" },
-    art: { eva: "Подбирает фото со свободной лицензией: порты, суда, заводы, карты", detective: "Выпуск сдан", journalist: "Выпуск сдан" },
-    review: { eva: "Сверяет каждый [факт] выпуска с его источником и проверяет по чек-листу", detective: "Ждёт решения Евы", journalist: "Ждёт решения Евы" },
+    check: P.det_checked ? { economist: "Считает, кто и как мог заработать — в текст только при сильных доказательствах", detective: "Сверил", eva: "Ждёт", journalist: "Ждёт" }
+      : { detective: "Сверяет улики с расчётами и разбирает реестр противоречий", economist: "Ждёт сверку", eva: "Ждёт сверку", journalist: "Ждёт сверку" },
+    forecast: P.fc_model_done && P.fc_critic
+      ? { detective: "Ставит прогнозы: ответ, диапазон P10–P90, вероятность, срок", eva: "Следит, чтобы у прогноза были диапазон, вероятность и срок", journalist: "Ждёт прогнозы для текста", economist: "Отдал рынок в прогноз" }
+      : P.fc_model_done ? { eva: "Критикует прогнозную модель", detective: "Ждёт вердикт Евы", journalist: "Ждёт", economist: "Ждёт" }
+      : P.fq_revised ? { detective: "Считает прогнозную модель: Монте-Карло по диапазонам", eva: "Следит, чтобы входы были из заметок и улик", journalist: "Ждёт", economist: "Отдал входы по рынку" }
+      : { eva: "Ставит вопросы для прогноза: что читателю интереснее узнать с вероятностью", detective: "Ждёт вопросы", journalist: "Ждёт", economist: "Ждёт" },
+    write: { journalist: "Пишет выпуск: графики моделей, таблицы, схемы", detective: "Передал расчёты и прогнозы", economist: "Передал рынок и деньги", eva: "Готовит чек-лист редактуры" },
+    art: { journalist: "Подбирает фото со свободной лицензией: порты, суда, заводы, карты", detective: "Выпуск сдан", economist: "Выпуск сдан", eva: "Ждёт выпуск на проверку" },
+    review: { eva: "Сверяет каждый [факт] с источником, проверяет по чек-листу и пишет короткую версию для Telegram", detective: "Ждёт решения Евы", journalist: "Ждёт решения Евы", economist: "Ждёт решения Евы" },
   };
   return { t: (map[ph] || {})[agent] || "", on: lead };
 }
@@ -273,9 +324,11 @@ function ajTeam(data) {
   const stats = {
     eva: [["планов", k("eva", "plan")], ["решений у ворот", k("eva", "gate")]],
     detective: [["заметок", k("detective", "note")], ["моделей", k("detective", "tool")], ["сверок", k("detective", "check")]],
-    journalist: [["прогнозов", (data.forecasts || []).length], ["выходов в поле", k("journalist", "evidence")], ["улик", data.evidence.length]],
+    journalist: [["выходов в поле", k("journalist", "evidence")], ["улик", data.evidence.length], ["сопоставлений", k("journalist", "match")]],
+    economist: [["инструментов", (data.quotes || []).length], ["моделей", k("economist", "tool")], ["версий «кому выгодно»", (P.beneficiaries || []).length]],
   };
-  return h("section", { class: "aj-team", "aria-label": "Редакция за работой" }, ...["eva", "detective", "journalist"].map(a => {
+  stats.detective.push(["прогнозов", (data.forecasts || []).length]);
+  return h("section", { class: "aj-team", "aria-label": "Редакция за работой" }, ...AJ_CREW.map(a => {
     const d = ajDoing(a, c, P);
     return h("div", { class: `aj-agent a-${a}` + (d.on ? " on" : "") },
       h("div", { class: "aj-agent-top" }, h("span", { class: "aj-av big" }, AJ_WHO[a][1]),
@@ -288,10 +341,10 @@ function ajTeam(data) {
 
 function ajLanes(rows) {
   const ev = rows.filter(r => r.agent !== "system");
-  const lanes = ["eva", "detective", "journalist"], LH = 34, top = 22, left = 92;
+  const lanes = AJ_CREW, LH = 34, top = 22, left = 92;
   const avail = Math.max(560, Math.min(1060, (document.querySelector(".aj")?.clientWidth || 1000) - 8));
   const step = Math.max(18, Math.min(44, (avail - left - 30) / Math.max(1, ev.length)));
-  const W = Math.max(avail, left + 30 + ev.length * step), H = top + LH * 3 + 8;
+  const W = Math.max(avail, left + 30 + ev.length * step), H = top + LH * lanes.length + 8;
   const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "aj-lanes-svg", role: "img", "aria-label": "Кто из агентов и когда работал над делом" });
   const y = a => top + LH * lanes.indexOf(a) + LH / 2, x = i => left + 10 + i * step;
   let i0 = 0;
@@ -300,7 +353,7 @@ function ajLanes(rows) {
     if (i === ev.length || ev[i]?.data?.ph !== ph) {
       if (ph) {
         const x0 = x(i0) - step / 2, x1 = x(i - 1) + step / 2;
-        svg.append(svgEl("rect", { x: x0, y: top - 4, width: x1 - x0, height: LH * 3 + 8, class: "band b-" + (lanes.indexOf(AJ_LEAD[ph]) + 1) }));
+        svg.append(svgEl("rect", { x: x0, y: top - 4, width: x1 - x0, height: LH * lanes.length + 8, class: "band b-" + (lanes.indexOf(AJ_LEAD[ph]) + 1) }));
         if (x1 - x0 > 46) svg.append(svgEl("text", { x: x0 + 4, y: top - 8, class: "ph" }, document.createTextNode(AJ_PH[ph] || ph)));
       }
       i0 = i;
@@ -377,8 +430,8 @@ async function viewJournalCase(id) {
       ajPhaseTrack(c.phase, c.status));
     ajFill(team, ajTeam(data));
     ajFill(fcBox, (data.forecasts || []).length ? h("section", { class: "aj-sec aj-fcsec" },
-      h("h2", {}, "Прогнозы Журналиста"),
-      h("p", { class: "aj-sub" }, "Сделаны со стороны — по открытым источникам, физике и моделям редакции, без инсайда. Когда наступит срок, заказчик отмечает, сбылся ли прогноз."),
+      h("h2", {}, "Прогнозы Детектива"),
+      h("p", { class: "aj-sub" }, "Посчитаны прогнозной моделью Детектива — Монте-Карло по открытым данным, физике и экономике, без инсайда. Когда наступит срок, Журналист проверит, что случилось."),
       ajForecastCards(data.forecasts, me, () => viewJournalCase(id))) : null);
     const item = (x, kind) => {
       const href = kind === "c" && x.note_id ? "#/journal/notes/" + x.note_id : kind === "m" && x.tool_id ? "#/journal/tool/" + x.tool_id : null;
@@ -390,6 +443,18 @@ async function viewJournalCase(id) {
     ajFill(side,
       P.object ? h("div", { class: "aj-pblock" }, h("h3", {}, who("eva"), "Объект"), h("p", {}, P.object)) : null,
       P.question ? h("div", { class: "aj-pblock" }, h("h3", {}, who("eva"), "Вопрос"), h("p", {}, P.question)) : null,
+      P.vector ? h("div", { class: "aj-pblock" }, h("h3", {}, who("eva"), "Вектор"), h("p", {}, P.vector), P.hook ? h("small", {}, "Зацепка: " + P.hook) : null) : null,
+      (data.quotes || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("economist"), "Рынок"),
+        ...data.quotes.map(q => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + ((q.stats.chg_1y || 0) >= 0 ? "yes" : "no") }, ajPct(q.stats.chg_1y) + " за год"),
+          h("span", {}, q.name + " · " + q.symbol), h("small", {}, `месяц ${ajPct(q.stats.chg_1m)} · просадка ${ajPct(q.stats.max_drawdown)} · волатильность ${ajPct(q.stats.vol_year).replace("+", "")}`),
+          ...(q.stats.events || []).slice(0, 3).map(e => h("small", {}, `${e.date}: ${e.kind} ${ajPct(e.move)}` + (e.vol_x ? `, объём ×${nf(e.vol_x, 1)}` : "")))))) : null,
+      (P.beneficiaries || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("economist"), "Кому выгодно"),
+        h("small", { class: "muted" }, "В выпуск идут только версии, на которые сильно указывают и модель Детектива, и модель Экономиста. Остальные остаются здесь."),
+        ...P.beneficiaries.map(b => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + (b.publish ? "soon" : "unk") }, b.publish ? "в выпуск, как версия" : b.strength || "версия"),
+          h("span", {}, b.who), b.how ? h("small", {}, b.how) : null))) : null,
+      (P.matches || []).length ? h("div", { class: "aj-pblock" }, h("h3", {}, who("journalist"), "Новости против моделей"),
+        ...P.matches.map(m => h("div", { class: "aj-real" }, h("span", { class: "aj-rst r-" + (String(m.kind).startsWith("сход") ? "yes" : String(m.kind).startsWith("разл") ? "no" : "soon") }, m.kind),
+          h("span", {}, m.what), h("small", {}, [m.dates, m.to ? "→ " + (AJ_WHO[m.to] || [m.to])[0] : null, m.ask].filter(Boolean).join(" · "))))) : null,
       P.concepts ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Учёба"), ...P.concepts.map(x => item(x, "c"))) : null,
       P.law ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Право"), ...P.law.map(x => item({ ...x, name: x.question + (x.norms ? ` · норм ${x.norms}` : "") }, "l"))) : null,
       P.models ? h("div", { class: "aj-pblock" }, h("h3", {}, who("detective"), "Модели"), ...P.models.map(x => item(x, "m"))) : null,

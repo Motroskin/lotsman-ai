@@ -88,9 +88,9 @@ def _plain(s):
 
 
 def caption(i):
-    """Подпись к посту: заголовок, «Коротко», надёжность, ссылка. Не длиннее 1024 знаков (предел Telegram для фото)."""
+    """Подпись к посту: заголовок, короткая версия Евы (или «Коротко» и лид), надёжность, ссылка. Не длиннее 1024 знаков (предел Telegram для фото)."""
     head = f"<b>{E(_plain(i['title']))}</b>"
-    body = _plain(i.get("short") or "") or _plain(i.get("lead") or "")
+    body = _plain(i.get("tg_text") or "") or _plain(i.get("short") or "") or _plain(i.get("lead") or "")
     trust = f"\n\nНадёжность фактов: {i['trust']:.2f}".replace(".", ",") if i.get("trust") is not None else ""
     link = f'\n\n<a href="{E(issue_url(i["id"]))}">Читать выпуск</a>'
     room = 1000 - len(head) - len(trust) - len(link) - 4
@@ -224,7 +224,9 @@ def mount(app, current_user, static_dir):
 
     @app.get("/redaction", include_in_schema=False)
     def pub_redaction():
-        return FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
+        page = (static_dir / "index.html").read_text(encoding="utf-8")
+        page = re.sub(r"<title>.*?</title>", f"<title>{E(TITLE)} — редакция</title>", page, count=1)
+        return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
     @app.get("/i/{iid}", include_in_schema=False)
     def pub_issue(iid: int):

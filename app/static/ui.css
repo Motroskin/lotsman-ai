@@ -687,8 +687,8 @@ input.num.wide{width:120px!important}
 .modal .sheet.creds{border:0;padding:0;margin:0}
 
 /* ---------- «А ты знал?» — журнал редакции ---------- */
-.aj{--aj-serif:Georgia,"Times New Roman",Times,serif;--aj-det:#1F4E8C;--aj-jou:#B4432F;--aj-eva:#2E7D5B;max-width:1120px}
-html[data-theme=dark] .aj{--aj-det:#7FA9E3;--aj-jou:#F08C78;--aj-eva:#7CCDA4}
+.aj{--aj-serif:Georgia,"Times New Roman",Times,serif;--aj-det:#1F4E8C;--aj-jou:#B4432F;--aj-eva:#2E7D5B;--aj-eco:#8A6A1F;--aj-sco:#6F5AA8;max-width:1120px}
+html[data-theme=dark] .aj{--aj-det:#7FA9E3;--aj-jou:#F08C78;--aj-eva:#7CCDA4;--aj-eco:#E0C072;--aj-sco:#B7A6EC}
 .aj-mast{border-bottom:3px double var(--ink);padding:6px 0 14px;margin-bottom:16px}
 .aj-logo{font-family:var(--aj-serif);font-size:54px;line-height:1;font-weight:700;letter-spacing:-.02em;color:var(--ink);text-decoration:none;font-style:italic}
 .aj-mast p{margin:8px 0 0;color:var(--ink-2);font-size:15px;max-width:640px}
@@ -1086,3 +1086,19 @@ html[data-theme=dark] .vmark .vname{text-shadow:0 0 3px #161617,0 0 6px #161617}
 .aj-tg-body{display:grid;gap:10px;padding:12px 0}.aj-tg-body label{display:grid;gap:4px;font-size:13px;color:var(--ink-2)}.aj-tg-body label.chk{display:flex;align-items:center;gap:6px}
 .aj-tg-body ol{margin:0;padding-left:20px}
 .redaction-login .lsec{max-width:520px;margin:48px auto}
+
+/* Экономист и Поисковик */
+.aj-msg.a-economist .aj-av,.aj-av.sm.a-economist{background:var(--aj-eco)}.aj-msg.a-scout .aj-av,.aj-av.sm.a-scout{background:var(--aj-sco)}
+.aj-msg.a-economist .aj-who b{color:var(--aj-eco)}.aj-msg.a-scout .aj-who b{color:var(--aj-sco)}
+.aj-msg.a-economist .aj-bubble{border-left:3px solid var(--aj-eco)}
+.aj-agent.a-economist{--c:var(--aj-eco)}.aj-agent.a-scout{--c:var(--aj-sco)}
+.aj-lanes-svg .pt.a-economist{fill:var(--aj-eco)}.aj-lanes-svg .pt.ring.a-economist{stroke:var(--aj-eco)}
+.aj-own.w-economist{background:var(--aj-eco)}.aj-own.w-scout{background:var(--aj-sco)}
+.aj-ideas{display:grid;gap:10px}
+.aj-idea{border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:grid;gap:4px}
+.aj-idea.hot{border-left:3px solid var(--aj-sco)}
+.aj-idea b{font-family:var(--aj-serif);font-size:17px}
+.aj-idea small{color:var(--muted)}
+.aj-idea .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.aj-scout-set{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:14px;margin:6px 0 10px}
+.aj-scout-set input[type=number]{width:70px}

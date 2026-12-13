@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from app import ajournal, db
+from app import ajecon, ajournal, db
 
 WIKI = "https://ru.wikipedia.org/wiki/Сжиженный_природный_газ"
 STD = "https://www.iso.org/standard/12345.html"
@@ -109,7 +109,7 @@ def fake_factory(calls):
         if "Построй прогнозную модель" in task:
             return {"say": "Монте-Карло.", "name": "Прогнозная модель", "purpose": "суда", "how": "5000 прогонов",
                     "_code": "print(json.dumps({'суда': {'p50': 9, 'p10': 8, 'p90': 11}}))"}, {}
-        if "Твоя работа — точные прогнозы" in task:
+        if "Прогноз ставишь ты сам" in task:
             assert "p50" in task, "прогноз опирается на расчёт Детектива"
             return {"say": "Ставлю на кон.", "forecasts": [
                 {"question": "Сколько судов понадобится", "answer": "9 судов", "value": 9, "unit": "судов", "low": 8, "high": 11,
@@ -123,11 +123,38 @@ def fake_factory(calls):
             return {"_text": "```markdown\n# А ты знал, что флота не хватает?\nКоротко: Флота не хватает\n\n> Лид.\n\n" + "[прогноз] Нужно 9 судов. " * 20 + f"[факт] Заявлено 20 млн т ([источник]({NEWS})). [версия] См. также [чужое](https://fake.example/a) и https://fake.example/b\n```"}, {}
         if "Проверь выпуск" in task:
             return {"say": "Выпускаем.", "ok": True}, {}
+        if "Какие биржевые инструменты" in task:
+            return {"say": "Смотрю рынок.", "symbols": [{"symbol": "moex:ALFA", "name": "Альфа, акции", "why": "объект"}, {"symbol": "плохой", "name": "?"}],
+                    "fin": [{"metric": "выручка", "value": "100", "unit": "млрд руб", "period": "2025", "entity": "Компания Альфа", "source_url": NEWS},
+                            {"metric": "выдуманная прибыль", "value": "1", "source_url": "https://made-up.example/fin"}]}, {ajournal._clean_url(NEWS): "Новости"}
+        if "Экономист нашёл странность рынка" in task:
+            return {"say": "Смотрю, что было в тот день.", "evidence": [{"claim": "За день до падения вышел слух о санкциях", "about": "Компания Альфа", "when": "до",
+                                                                          "date": "2026-10-01", "source_url": NEWS, "source_name": "Новости", "interest": "покупатели по дешёвке"}]}, {ajournal._clean_url(NEWS): "Новости"}
+        if "Сопоставь новости и улики" in task:
+            return {"say": "Свёл.", "matches": [{"kind": "различие", "what": "рынок упал раньше новости", "dates": "2026-10-01", "by": ["A1.1"], "to": "economist", "ask": "проверь, кто продавал"},
+                                                 {"kind": "пробел", "what": "в модели нет запрета ЕС", "to": "detective", "ask": "добавь режим после 2027"},
+                                                 {"kind": "сходство", "what": "тема сильнее про флот", "to": "eva", "ask": "сместить вектор"}]}, {}
+        if "Журналист передал тебе" in task:
+            return {"say": "Вектор держим.", "new_vector": "", "to_detective": "Сфокусируйся на флоте"}, {}
+        if "кто и как мог заработать" in task:
+            m = [r["id"] for r in db.q("SELECT id FROM aj_tools WHERE case_id=? ORDER BY id", (case_id,))]
+            eco = db.one("SELECT id FROM aj_tools WHERE case_id=? AND name LIKE 'Экономическая модель%'", (case_id,))["id"]
+            det = next(i for i in m if i != eco)
+            return {"say": "Считаю.", "beneficiaries": [
+                {"who": "Покупатели акций на падении", "how": "+12% за месяц", "strength": "сильно", "by": [f"M{det}", f"M{eco}", "A1.1"]},
+                {"who": "Конкурент Бета", "how": "забрал рынок", "strength": "заметно", "by": [f"M{eco}"]}]}, {}
+        if "не устарели ли знания" in task:
+            return {"say": "Свежего нет.", "fresh": [], "stale_ok": True}, {}
+        if "Ты утверждаешь модель для прогноза" in task:
+            assert "рынок упал раньше новости" in task, "Ева видит сопоставление Журналиста"
+            return {"say": "Утверждаю.", "ok": True, "fixes": []}, {}
+        if "короткую версию выпуска для Telegram" in task:
+            return {"say": "Коротко.", "text": "По нашему расчёту флота не хватает: нужно 9 судов, вероятность 80%."}, {}
         raise AssertionError("неожиданный шаг: " + task[:80])
     return fake
 
 
-def run_all(max_ticks=40):
+def run_all(max_ticks=90):
     for _ in range(max_ticks):
         if not ajournal.next_case():
             return
@@ -138,6 +165,11 @@ def test_full_case_follows_method(users, admin, monkeypatch):
     calls = []
     monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
     monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"суда": {"p50": 9}}' if "суда" in code else '{"x": 6}'}, []))
+    import math
+    days = [f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(300)]
+    closes = [100 * math.exp(0.001 * i) * (0.85 if i >= 250 else 1) for i in range(300)]       # резкое падение на 250-й день
+    monkeypatch.setattr(ajecon, "fetch_series", lambda sym, fetch=None, days_=None: ([[d, c, 1000.0] for d, c in zip(days, closes)]
+                                                                                       if sym == "moex:ALFA" else (_ for _ in ()).throw(ValueError("нет такой бумаги"))))
     usage_before = db.one("SELECT COUNT(*) n FROM usage")["n"]
     cid = admin.post("/api/aj/cases", json={"text": "Расследуй компанию Альфа", "kind": "outside"}).json()["id"]
     run_all()
@@ -176,6 +208,29 @@ def test_full_case_follows_method(users, admin, monkeypatch):
     assert json.loads(db.one("SELECT props FROM aj_nodes WHERE id=?", (alpha["id"],))["props"])["sanctions"][0]["jurisdiction"] == "США"
     assert db.one("SELECT subject FROM aj_evidence WHERE kind='sanctions' AND case_id=?", (cid,))["subject"] == "Компания Альфа"
     assert plan["sanctions"][0]["listed"] == "да" and db.one("SELECT 1 FROM aj_evidence WHERE kind='sanctions'")
+    # Экономист: котировки посчитаны кодом, резкое падение найдено, Журналист искал, что было в тот день
+    assert plan["market"]["symbols"] == ["moex:ALFA"] and plan["market"]["failed"] and len(plan["market"]["fin"]) == 1
+    ev = ajecon.rows(cid)[0]["stats"]["events"]
+    assert ev and ev[0]["kind"] == "падение" and ev[0]["move"] < -0.1
+    assert db.one("SELECT interest FROM aj_evidence WHERE case_id=? AND claim LIKE '[A%'", (cid,))["interest"] == "покупатели по дешёвке"
+    mk = [i for i, x in enumerate(calls) if x["phase"] == "market"]
+    assert mk and max(mk) < first_field
+    assert all(x["agent"] == "economist" for x in calls if "Какие биржевые инструменты" in x["task"] or "Построй расчётную модель «Экономическая модель»" in x["task"])
+    # «кто мог заработать»: в текст — только версия, на которую сильно указывают обе модели
+    assert [b["publish"] for b in plan["beneficiaries"]] == [True, False]
+    write = next(x["task"] for x in calls if "Пиши выпуск" in x["task"])
+    assert "Покупатели акций на падении" in write and "Конкурент Бета" not in write
+    # записки: Журналист передал находки Детективу и Экономисту, Ева — Детективу; прогноз ставит Детектив
+    assert plan["memo"]["economist"] and len(plan["memo"]["detective"]) == 2
+    assert any("Сфокусируйся на флоте" in x["task"] for x in calls if "Это ПЕРЕСЧЁТ" in x["task"])
+    assert all(x["agent"] == "detective" for x in calls if "Прогноз ставишь ты сам" in x["task"])
+    assert all(x["agent"] == "eva" for x in calls if "Пересмотри вопросы для прогноза" in x["task"])
+    appr = [i for i, x in enumerate(calls) if "Ты утверждаешь модель для прогноза" in x["task"]]
+    assert appr and appr[0] < min(i for i, x in enumerate(calls) if "Построй прогнозную модель" in x["task"])
+    # фото подбирает Журналист до редактуры; короткую версию для Telegram пишет Ева
+    art = [i for i, x in enumerate(calls) if "арт-редактор" in x["task"]]
+    assert art and calls[art[0]]["agent"] == "journalist" and art[0] < max(i for i, x in enumerate(calls) if "Проверь выпуск" in x["task"])
+    assert "9 судов" in db.one("SELECT tg_text FROM aj_issues WHERE id=?", (plan["issue_id"],))["tg_text"]
     issue = users["sea"].get(f"/api/aj/issues/{plan['issue_id']}").json()
     assert NEWS in issue["body"] and "fake.example" not in issue["body"]
     assert issue["title"] == "А ты знал, что флота не хватает?" and issue["lead"] == "Лид."

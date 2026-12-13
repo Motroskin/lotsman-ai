@@ -43,7 +43,10 @@ def test_registry_finds_and_ranks_and_detective_must_resolve(admin, monkeypatch)
     assert c["phase"] == "check" and json.loads(c["plan"])["conflicts_missed"]   # сверка не принята
     ajournal.step_check(c, json.loads(c["plan"]))
     c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
-    assert c["phase"] == "ceo" and "ТЫ ПРОПУСТИЛ" in seen[1]
+    assert c["phase"] == "check" and json.loads(c["plan"])["det_checked"] and "ТЫ ПРОПУСТИЛ" in seen[1]
+    ajournal.step_check(c, json.loads(c["plan"]))          # ход Экономиста: без его модели «кому выгодно» не считается
+    c = db.one("SELECT * FROM aj_cases WHERE id=?", (cid,))
+    assert c["phase"] == "ceo" and len(seen) == 2
     st = ajconflict.stats(cid)
     assert st["resolved"] >= min(ajconflict.TOP, st["total"])
     d = admin.get(f"/api/aj/cases/{cid}").json()

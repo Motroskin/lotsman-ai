@@ -173,6 +173,7 @@ async function boot() {
 async function refreshMe() { S.me = await api("/api/me"); paintMeter(); }
 
 function renderRedactionLogin(st) {
+  document.title = "А ты знал? — редакция";
   const card = h("div", { class: "authcard", id: "auth" });
   $app.replaceChildren(h("div", { class: "landing redaction-login" },
     h("header", { class: "topbar" }, h("a", { href: "/", class: "brand" }, h("img", { src: "/static/favicon.svg", alt: "" }), h("span", {}, "А ты знал?")), h("span", { class: "grow" }),
@@ -260,7 +261,8 @@ function fillAuth(card, st, mode) {
   const sw = mode === "login" ? (st.registration_open ? h("p", { class: "switch" }, "Нет аккаунта? ", h("button", { class: "link", type: "button", onclick: () => fillAuth(card, st, "register") }, "Зарегистрироваться")) : h("p", { class: "switch" }, "Вход по приглашению: аккаунт выдаёт администратор."))
     : mode === "register" ? h("p", { class: "switch" }, "Уже есть аккаунт? ", h("button", { class: "link", type: "button", onclick: () => fillAuth(card, st, "login") }, "Войти")) : null;
   card.replaceChildren(...[h("h2", {}, title), h("p", { class: "sub" }, sub), form, sw].filter(Boolean),
-    h("p", { class: "fine" }, "Таблицы из раздела «Данные» обрабатываются только на сервере Лоцмана и не передаются ИИ. Документы, приложенные к чату, уходят в ИИ — не прикладывайте к нему коммерческую тайну. Пароль восстанавливает администратор."));
+    h("p", { class: "fine" }, S.mode === "journal" ? "Вход только для редакции «А ты знал?». Пароль восстанавливает администратор."
+      : "Таблицы из раздела «Данные» обрабатываются только на сервере Лоцмана и не передаются ИИ. Документы, приложенные к чату, уходят в ИИ — не прикладывайте к нему коммерческую тайну. Пароль восстанавливает администратор."));
   setTimeout(() => form.querySelector("input")?.focus(), 50);
 }
 /* Подложка «морская карта»: суша Natural Earth + сетка координат, без внешних тайлов */

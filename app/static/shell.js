@@ -136,6 +136,7 @@ function markNav() {
 }
 function paintMeter() {
   if (!$meter || !S.me) return;
+  if (S.mode === "journal") { $meter.replaceChildren(); $meter.hidden = true; return; }   // в редакции один общий бюджет, лимитов на человека нет
   const b = S.me.budget, p = Math.min(100, b.limit ? b.spent / b.limit * 100 : 100);
   $meter.replaceChildren(h("span", {}, "ИИ в этом месяце"), h("b", {}, `${usd(b.spent)} из ${usd(b.limit)}`), h("div", { class: "bar" }, h("i", { style: `width:${p}%` })));
 }
@@ -157,7 +158,8 @@ function route() {
   dropBgMaps(); $wb = null; $list = null;
   const titles = { home: "Главная", chat: "Ассистент", tools: "Проекты", data: "Данные", map: "Карта", scen: "Сценарии", regs: "Регламенты",
     news: "Новости", knowledge: "Знания", journal: "А ты знал?", account: "Аккаунт", admin: "Админка", code: "Код системы" };
-  document.title = (titles[v] ? titles[v] + " — " : "") + "Лоцман";
+  document.title = S.mode === "journal" ? (v === "journal" ? "А ты знал? — редакция" : (titles[v] || "Редакция") + " — А ты знал?")
+    : (titles[v] ? titles[v] + " — " : "") + "Лоцман";
   if (S.mode === "journal" && !["journal", "account", "admin", "code"].includes(v)) return go("#/journal");   // отдельная редакция: только журнал
   if (v === "home") return viewHome();
   if (v === "chat") return viewAssistant(parts[1] ? +parts[1] : null);

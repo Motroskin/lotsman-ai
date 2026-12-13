@@ -62,3 +62,13 @@ def _no_commons(monkeypatch):
     monkeypatch.setattr(ajtrust, "_get", offline)      # и страницы источников: в тестах — только подставные
     from app import db
     db.set_setting("aj_exam_weekly", False)             # плановый экзамен агентов включают отдельные тесты
+
+
+@pytest.fixture(autouse=True)
+def _no_market_network(monkeypatch):
+    """Котировки в тестах не ходят в сеть: источники подменяются там, где нужны."""
+    from app import ajecon
+
+    def closed(*a, **k):
+        raise RuntimeError("сеть в тестах закрыта")
+    monkeypatch.setattr(ajecon, "_get", closed)
