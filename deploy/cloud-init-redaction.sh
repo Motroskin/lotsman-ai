@@ -11,8 +11,12 @@ if [ ! -f /swapfile ]; then
   echo '/swapfile none swap sw 0 0' >> /etc/fstab
   sysctl -w vm.swappiness=10 && echo 'vm.swappiness=10' > /etc/sysctl.d/99-swap.conf
 fi
-apt-get update -y
-apt-get install -y docker.io docker-compose-v2 git ufw
+# Зеркало Timeweb бывает недоступно из Амстердама в первые минуты: тогда берём официальный архив Ubuntu
+if ! curl -s --max-time 10 -o /dev/null http://mirror.timeweb.ru/ubuntu/dists/; then
+  sed -i 's#http://mirror.timeweb.ru/ubuntu#http://archive.ubuntu.com/ubuntu#g' /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+fi
+for i in 1 2 3; do apt-get update -y && apt-get install -y docker.io docker-compose-v2 git ufw && break; sleep 20; done
+command -v docker >/dev/null
 systemctl enable --now docker
 
 ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp; ufw allow 443/udp; ufw --force enable
