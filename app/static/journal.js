@@ -270,6 +270,9 @@ async function ajTgPanel(box, autoCheck = false) {
           if (p.tg_message_id && !(await ask("Опубликовать ещё раз?", "Выпуск уже есть в канале. Появится второй пост.", "Опубликовать", false))) return;
           try { await api(`/api/aj/issues/${p.id}/telegram` + (p.tg_message_id ? "?force=true" : ""), { method: "POST" }); toast("Опубликовано в канале"); ajTgPanel(box); } catch (e) { toast(e.message, true); } } },
           p.tg_message_id ? "Ещё раз" : "Опубликовать"),
+        h("button", { class: "btn ghost small", title: "Те же улики и расчёты — новый живой текст с графиками", onclick: async () => {
+          if (!(await ask("Переписать выпуск?", "Журналист перепишет текст по новым правилам редакции, Ева проверит. Страница и пост останутся те же.", "Переписать", false))) return;
+          try { await api(`/api/aj/issues/${p.id}/rewrite`, { method: "POST" }); toast("Выпуск ушёл на переписку"); } catch (e) { toast(e.message, true); } } }, "Переписать"),
         p.tg_message_id ? h("button", { class: "btn ghost small", onclick: async () => {
           if (!(await ask("Убрать пост из канала?", "Telegram позволяет боту удалять посты не старше 48 часов."))) return;
           try { await api(`/api/aj/issues/${p.id}/telegram`, { method: "DELETE" }); toast("Пост убран из канала"); ajTgPanel(box); } catch (e) { toast(e.message, true); } } }, "Убрать") : null)))))
@@ -508,6 +511,9 @@ async function viewJournalCase(id) {
         c.issue_id ? h("a", { class: "btn small amber", href: ajRead(c.issue_id) }, "Читать выпуск") : null,
         S.user.role === "admin" && c.issue_id ? h("button", { class: "btn small ghost", title: "Опубликовать выпуск в Telegram-канал редакции", onclick: async () => {
           try { await api(`/api/aj/issues/${c.issue_id}/telegram`, { method: "POST" }); toast("Выпуск в Telegram-канале"); } catch (e) { toast(e.message, true); } } }, "В Telegram") : null,
+        S.user.role === "admin" && c.issue_id && !["active", "queued"].includes(c.status) ? h("button", { class: "btn small ghost", title: "Те же улики, расчёты и прогнозы — новый живой текст с графиками. Страница и пост в канале останутся те же.", onclick: async () => {
+          if (!(await ask("Переписать выпуск?", "Журналист перепишет текст по новым правилам редакции, Ева проверит. Улики и расчёты те же. Стоит как одна правка текста.", "Переписать", false))) return;
+          try { await api(`/api/aj/issues/${c.issue_id}/rewrite`, { method: "POST" }); toast("Выпуск ушёл на переписку"); route(); } catch (e) { toast(e.message, true); } } }, "Переписать текст") : null,
         c.series_id ? h("a", { class: "btn small ghost", href: "#/journal/series/" + c.series_id }, c.target ? `Серия про «${c.target}»` : "Серия") : null,
         me && c.status === "done" && c.issue_id ? h("button", { class: "btn small ghost", onclick: e => ajContinue(id, c, e.currentTarget) }, "Продолжить про компанию") : null,
         me && (c.status === "active" || c.status === "queued") ? h("button", { class: "btn small ghost", onclick: async () => { await api(`/api/aj/cases/${id}/stop`, { method: "POST" }); viewJournalCase(id); } }, "Остановить") : null,

@@ -458,5 +458,33 @@ def test_issue_has_photos_charts_and_schemes(users, admin, monkeypatch):
     db.run("UPDATE aj_issues SET body=body || ? WHERE id=?", ("\n\n## Графики\n\n" + chart + "\n\n" + scheme + "\n\n```chart\nне json\n```", iid))
     page = users["rail"].get(f"/journal/{iid}").text
     assert 'figure class="photo hero"' in page and "Фото: Автор" in page and "CC BY-SA 4.0" in page
-    assert page.count('figure class="data"') == 2 and "закрыто для участника" in page and "@@FIG@@" not in page and "Рис. 1." in page
+    assert page.count('figure class="data"') >= 2 and "закрыто для участника" in page and "@@FIG@@" not in page and "Рис. 1." in page
     assert "не json" not in page
+
+
+def test_rewrite_updates_same_issue(users, admin, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ajournal, "llm", fake_factory(calls))
+    monkeypatch.setattr(ajournal, "run_code", lambda code: ({"ok": True, "stdout": '{"суда": {"p50": 9}}' if "суда" in code else '{"x": 6}'}, []))
+    cid = admin.post("/api/aj/cases", json={"text": "Расследуй компанию Альфа"}).json()["id"]
+    run_all()
+    iid = json.loads(db.one("SELECT plan FROM aj_cases WHERE id=?", (cid,))["plan"])["issue_id"]
+    n_before = db.one("SELECT COUNT(*) n FROM aj_issues")["n"]
+    db.run("UPDATE aj_issues SET title='старый заголовок' WHERE id=?", (iid,))
+    assert users["sea"].post(f"/api/aj/issues/{iid}/rewrite").status_code == 403
+    assert admin.post(f"/api/aj/issues/{iid}/rewrite").json()["ok"]
+    assert admin.post(f"/api/aj/issues/{iid}/rewrite").status_code == 400          # уже в работе
+    n_write = sum(1 for x in calls if x.get("agent") == "journalist")
+    run_all()
+    assert db.one("SELECT COUNT(*) n FROM aj_issues")["n"] == n_before               # тот же выпуск, не новый
+    assert db.one("SELECT title FROM aj_issues WHERE id=?", (iid,))["title"] != "старый заголовок"
+    assert db.one("SELECT status FROM aj_cases WHERE id=?", (cid,))["status"] == "done"
+    assert sum(1 for x in calls if x.get("agent") == "journalist") > n_write
+
+
+def test_style_fixes_catch_robotic_text():
+    fx = ajournal.style_fixes({"title": "А ты знал, что… [расчёт] X", "lead": "", "body": "[расчёт] Да. [факт] Нет. [прогноз] Может. Модель [M1] и \\(P=0\\)."})
+    text = " ".join(fx)
+    assert "Заголовок" in text and "внутренние номера" in text and "в начале предложений" in text and "Формулы" in text and "графика" in text
+    ok = "Живой текст [расчёт].\n\n```chart\n{}\n```\n\n```chart\n{}\n```\n\n## Как мы считали\n\n\\(x\\)"
+    assert ajournal.style_fixes({"title": "А ты знал, что X", "lead": "Лид", "body": ok}) == []

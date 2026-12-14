@@ -84,6 +84,9 @@ def tg_call(method, fields=None, files=None, token=None, timeout=30):
 def _plain(s):
     s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", s or "")
     s = re.sub(r"\[(факт|расчёт|расчет|прогноз|версия)\]", "", s, flags=re.I)
+    s = re.sub(r"\[\s*[MAQLCE]\d+(?:\.\d+)?(?:\s*[,;]\s*[MAQLCE]\d+(?:\.\d+)?)*\s*\]", "", s)   # внутренние номера улик и моделей
+    s = re.sub(r"\\[()\[\]]", "", s)
+    s = re.sub(r"\s+([,.:;!?…])", r"\1", s)
     return re.sub(r"[*_`#>]", "", re.sub(r"\s+", " ", s)).strip()
 
 
@@ -118,6 +121,20 @@ def post_issue(iid, force=False):
         res = tg_call("sendMessage", {"chat_id": chat, "text": cap, "parse_mode": "HTML", "link_preview_options": {"is_disabled": False}})
     db.run("UPDATE aj_issues SET tg_message_id=?, tg_at=? WHERE id=?", (res.get("message_id"), time.time(), iid))
     return res.get("message_id")
+
+
+def refresh_post(iid):
+    """Выпуск переписали — обновить подпись уже опубликованного поста, не публикуя второй."""
+    i = db.one("SELECT * FROM aj_issues WHERE id=?", (iid,))
+    chat = db.get_setting("aj_tg_chat")
+    if not (i and i.get("tg_message_id") and chat and tg_token()):
+        return False
+    cap = caption(i)
+    try:
+        tg_call("editMessageCaption", {"chat_id": chat, "message_id": i["tg_message_id"], "caption": cap, "parse_mode": "HTML"})
+    except ValueError:
+        tg_call("editMessageText", {"chat_id": chat, "message_id": i["tg_message_id"], "text": cap, "parse_mode": "HTML"})
+    return True
 
 
 def on_done(iid, log=None, case_id=None):

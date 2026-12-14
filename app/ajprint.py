@@ -14,6 +14,11 @@ from pathlib import Path
 
 from . import ajgraph, db
 
+try:
+    from latex2mathml.converter import convert as _tex2mml
+except ImportError:  # pragma: no cover — без пакета формулы покажутся текстом
+    _tex2mml = None
+
 E = html.escape
 LBL = {"факт": "fact", "расчёт": "calc", "прогноз": "fc", "версия": "ver"}
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
@@ -26,7 +31,83 @@ def ru_date(ts):
 
 # ---------- Markdown → HTML ----------
 
+MATH = re.compile(r"\\\((.+?)\\\)|\\\[(.+?)\\\]|\$\$(.+?)\$\$", re.S)
+MML_TAGS = re.compile(r"<(?!/?(?:math|mrow|mi|mn|mo|ms|mtext|mspace|msub|msup|msubsup|mfrac|msqrt|mroot|mover|munder|munderover|"
+                      r"mtable|mtr|mtd|mstyle|mpadded|mphantom|menclose|semantics|annotation|merror)[\s/>])")
+CODES = re.compile(r"\[\s*[MAQLCE]\d+(?:\.\d+)?(?:\s*[,;]\s*[MAQLCE]\d+(?:\.\d+)?)*\s*\]")
+LABEL_RE = r"\[(?:факт|расчёт|расчет|прогноз|версия)(?:#\d+)?\]"
+
+
+def math_html(tex, block=False):
+    """Формула LaTeX → MathML: браузер рисует её сам, без скриптов и шрифтов, и в скачанном файле тоже."""
+    tex = tex.strip()
+    if _tex2mml:
+        try:
+            out = _tex2mml(tex.replace("<", r" \lt ").replace(">", r" \gt ").replace("&", " "), display="block" if block else "inline")
+            if not MML_TAGS.search(out):
+                return out
+        except Exception:  # noqa: BLE001 — нераспознанная формула показывается текстом
+            pass
+    return f'<span class="tex">{E(tex)}</span>'
+
+
+def strip_marks(s):
+    """Заголовок, лид, обложка: без пометок и внутренних номеров — это витрина, а не протокол."""
+    s = re.sub(LABEL_RE, "", s or "", flags=re.I)
+    s = CODES.sub("", s)
+    return re.sub(r"\s{2,}", " ", re.sub(r"\s+([,.:;!?…])", r"\1", s)).strip()
+
+
+def humanize(body, case_id=None):
+    """Текст для читателя: пометка уходит в конец утверждения, как сноска; внутренние номера улик, моделей и аномалий
+    [E12] [M3] [A5.1] убираются (улика с адресом становится ссылкой ↗)."""
+    urls = {}
+    if case_id:
+        for r in db.q("SELECT id, source_url FROM aj_evidence WHERE case_id=?", (case_id,)):
+            if re.match(r"https?://", r["source_url"] or ""):
+                urls[r["id"]] = r["source_url"]
+
+    def codes(m):
+        refs = [u for u in (urls.get(int(e)) for e in re.findall(r"E(\d+)", m.group(0))) if u]
+        return "".join(f" [↗]({u})" for u in dict.fromkeys(refs))[:600]
+
+    out = []
+    fence = False
+    for line in body.split("\n"):
+        st = line.strip()
+        if st.startswith("```"):
+            fence = not fence
+        if fence or st.startswith("```"):
+            out.append(line)
+            continue
+        line = CODES.sub(codes, line)
+        line = re.sub(r"\(\s*(?:см\.?|по)?\s*\)", "", line)
+        if not st.startswith(("|", "#")):
+            line = _move_labels(line)
+        line = re.sub(r"[ \t]+([,.:;!?…])", r"\1", line)
+        out.append(re.sub(r"(?<=\S) {2,}", " ", line))
+    return "\n".join(out)
+
+
+def _move_labels(line):
+    """«[расчёт] Порог достижим.» → «Порог достижим [расчёт].» Ссылки и формулы не режутся."""
+    keep = []
+    prot = re.sub(r"\[[^\]]+\]\([^)\s]+\)|\\\(.+?\\\)|\\\[.+?\\\]", lambda m: keep.append(m.group(0)) or f"\x00{len(keep) - 1}\x00", line)
+    sents = re.findall(r".+?(?:[.!?…]+(?=\s|$)|$)", prot)
+    res = []
+    for snt in sents:
+        m = re.match(r"^(\s*(?:[-*+>]\s+|\d+[.)]\s+)?)(?:\*\*)?(" + LABEL_RE + r")(?:\*\*)?\s*", snt, re.I)
+        if m and len(snt) > m.end() + 3:
+            rest = snt[m.end():]
+            mm = re.search(r"([.!?…]+)\s*$", rest)
+            snt = m.group(1) + (rest[:mm.start()] + " " + m.group(2) + mm.group(1) if mm else rest.rstrip() + " " + m.group(2))
+        res.append(snt)
+    return re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], "".join(res))
+
+
 def inline(s):
+    maths = []
+    s = MATH.sub(lambda m: maths.append(math_html(m.group(1) or m.group(2) or m.group(3), block=m.group(1) is None)) or f"\x02{len(maths) - 1}\x02", s)
     s = E(s, quote=False)
     codes = []
     s = re.sub(r"`([^`]+)`", lambda m: codes.append(m.group(1)) or f"\x00{len(codes) - 1}\x00", s)
@@ -37,7 +118,8 @@ def inline(s):
     s = re.sub(r"\[(факт|расчёт|прогноз|версия)(?:#(\d+))?\](?!\()",
                lambda m: f'<span class="lbl l-{LBL[m.group(1).lower()]}"{f" data-k={chr(34)}{m.group(2)}{chr(34)}" if m.group(2) else ""}>{m.group(1)}</span>', s, flags=re.I)
     s = re.sub(r"(?<=\d) (?=\d{3}\b)", "\u202f", s)     # 1 545 851 не разрывается по строкам
-    return re.sub(r"\x00(\d+)\x00", lambda m: f"<code>{codes[int(m.group(1))]}</code>", s)
+    s = re.sub(r"\x00(\d+)\x00", lambda m: f"<code>{codes[int(m.group(1))]}</code>", s)
+    return re.sub(r"\x02(\d+)\x02", lambda m: maths[int(m.group(1))], s)
 
 
 def md(text):
@@ -286,14 +368,69 @@ def fig_graph(case_id, plan):
     return "".join(g) + f'<div class="legend">{legend}</div>', center
 
 
-def tool_images(case_id):
+def tool_images(case_id, with_id=False):
     out = []
     for t in db.q("SELECT id,name,files FROM aj_tools WHERE case_id=? AND ok=1 ORDER BY id", (case_id,)):
         for f in json.loads(t["files"] or "[]")[:2]:
             p = Path(db.DATA_DIR) / "files" / f
             if re.fullmatch(r"u0_[0-9a-f]{12}_[\w.\- ()]+\.png", f) and p.exists() and p.stat().st_size < 3_000_000:
-                out.append((t["name"], "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode()))
+                src = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode()
+                out.append((t["id"], t["name"], src) if with_id else (t["name"], src))
     return out
+
+
+MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+SRC_NAME = {"moex": "Мосбиржа", "moex-index": "Мосбиржа", "yahoo": "Yahoo Finance", "stooq": "Stooq"}
+
+
+def fig_market(case_id, days=250):
+    """Цена за год по главной бумаге дела и самые резкие движения на ней — то, что Экономист сверял с новостями."""
+    try:
+        q = db.one("SELECT * FROM aj_quotes WHERE case_id=? ORDER BY id LIMIT 1", (case_id,))
+    except Exception:  # noqa: BLE001 — старые базы без котировок
+        return "", ""
+    if not q:
+        return "", ""
+    ser = [x for x in json.loads(q["series"] or "[]") if x and x[1]][-days:]
+    if len(ser) < 20:
+        return "", ""
+    st = json.loads(q["stats"] or "{}")
+    W, H, x0, x1, y0, y1 = 720, 280, 46, 700, 20, 244
+    lo, hi = min(x[1] for x in ser), max(x[1] for x in ser)
+    pad = (hi - lo) * .08 or 1
+    lo, hi = lo - pad, hi + pad
+    X = lambda i: x0 + (x1 - x0) * i / (len(ser) - 1)  # noqa: E731
+    Y = lambda v: y1 - (y1 - y0) * (v - lo) / (hi - lo)  # noqa: E731
+    g = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{E(q["name"])}: цена закрытия">']
+    for k in range(5):
+        v = lo + (hi - lo) * k / 4
+        g.append(f'<line x1="{x0}" y1="{Y(v):.1f}" x2="{x1}" y2="{Y(v):.1f}" class="grid"/><text x="{x0 - 6}" y="{Y(v) + 4:.1f}" class="ax" text-anchor="end">{_fmt(v)}</text>')
+    last_m = None
+    for i, x in enumerate(ser):
+        m = str(x[0])[:7]
+        if m != last_m and i > 3 and int(m[5:7]) % 2 == 1:
+            g.append(f'<text x="{X(i):.1f}" y="{H - 14}" class="ax" text-anchor="middle">{MON[int(m[5:7]) - 1]} {m[2:4]}</text>')
+        last_m = m
+    pts = " ".join(f"{X(i):.1f},{Y(x[1]):.1f}" for i, x in enumerate(ser))
+    g.append(f'<polyline points="{pts}" fill="none" stroke="#1D1D1F" stroke-width="2" stroke-linejoin="round"/>')
+    idx = {str(x[0]): i for i, x in enumerate(ser)}
+    evs = [e for e in (st.get("events") or []) if str(e.get("date")) in idx and e.get("kind") != "всплеск объёма"][:3]
+    for e in evs:
+        i = idx[str(e["date"])]
+        cx, cy = X(i), Y(ser[i][1])
+        col = "#2E7D5B" if e["move"] > 0 else "#B4432F"
+        d = str(e["date"])
+        lab = f'{"+" if e["move"] > 0 else "−"}{abs(e["move"]) * 100:.1f}% · {int(d[8:10])} {MON[int(d[5:7]) - 1]}'.replace(".", ",")
+        ty = cy - 12 if cy > y0 + 30 else cy + 22
+        anchor = "end" if cx > x1 - 90 else "start" if cx < x0 + 90 else "middle"
+        g.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="5" fill="{col}" stroke="#fff" stroke-width="2"/>'
+                 f'<text x="{cx:.1f}" y="{ty:.1f}" class="val" text-anchor="{anchor}" style="fill:{col}" paint-order="stroke" stroke="#fff" stroke-width="4">{lab}</text>')
+    g.append("</svg>")
+    unit = "₽" if q["source"].startswith("moex") and q["source"] != "moex-index" else ("пункты" if q["source"] == "moex-index" else "")
+    head = f'<div class="fig-h"><b>{E(q["name"])}: цена за год</b>{f"<span>{unit}</span>" if unit else ""}</div>'
+    cap = ("Точки — самые резкие движения за год: их Экономист сверял с новостями по времени. " if evs else "") + \
+          f"Источник: {SRC_NAME.get(q['source'], q['source'])}, цены закрытия."
+    return head + "".join(g), cap
 
 
 # ---------- страница ----------
@@ -348,7 +485,10 @@ th{text-align:left;font-weight:600;color:var(--ink2);border-bottom:2px solid var
 td{border-bottom:1px solid var(--line);padding:9px 10px;vertical-align:top}
 th.r,td.r{text-align:right;font-variant-numeric:tabular-nums}
 th.c,td.c{text-align:center}
-.lbl{display:inline-block;font:600 10.5px/1 system-ui,sans-serif;letter-spacing:.02em;padding:3px 6px 3px;border-radius:4px;vertical-align:2px;margin-right:2px}
+.lbl{display:inline-block;font:600 9.5px/1 system-ui,sans-serif;letter-spacing:.02em;padding:2px 4px;border-radius:3px;vertical-align:.5em;margin:0 1px 0 3px;opacity:.9}
+.colophon .lbl{vertical-align:1px}
+math{font-size:1.04em}math[display=block]{display:block;margin:16px 0;overflow-x:auto;overflow-y:hidden}
+.tex{font:15px ui-monospace,Menlo,Consolas,monospace;background:var(--tint);padding:1px 4px;border-radius:3px}
 .lbl.ev{cursor:pointer;position:relative}.lbl.ev::after{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;margin-left:4px;vertical-align:middle;background:#4E9A76}
 .lbl.ev.v-part::after{background:#C9A257}.lbl.ev.v-closed::after{background:#B9B3A8}.lbl.ev.v-fail::after,.lbl.ev.v-other::after,.lbl.ev.v-contra::after{background:#B4432F}
 .lbl.ev:focus-visible{outline:2px solid #A87C3F;outline-offset:2px}
@@ -477,53 +617,62 @@ def render(iid, offline=False, public=False):
     fcs = db.q("SELECT * FROM aj_forecasts WHERE case_id=? ORDER BY id", (i["case_id"],))
     sources = json.loads(i["sources"] or "[]")
     evbody, evfacts = evidence_marks(i)
-    body_html = evidence_html(md(evbody), evfacts)
-    secs = split_sections(body_html)
-    figs = {"forecast": [], "physics": [], "start": [], "method": []}
-
-    def figure(svg, cap):
-        return f'<figure>{svg}<figcaption><b>Рис. @@FIG@@.</b> {cap}</figcaption></figure>'
-
-    # порядок нумерации — порядок появления в тексте
-    plan_fig = []
-    g_svg, center = fig_graph(i["case_id"], plan)
-    if g_svg:
-        plan_fig.append(("start", g_svg, f"Что редакция знает об объекте «{E(center['name'])}»: ближайшие связи из картотеки. "
-                                         "Каждая связь в картотеке хранит источник; подписи — тип связи по онтологии редакции."))
-    for name, src in tool_images(i["case_id"]):
-        plan_fig.append(("physics", f'<img src="{src}" alt="График модели «{E(name)}»">', f"График модели редакции «{E(name)}». Посчитано на сервере, без сети."))
+    body_html = evidence_html(md(humanize(evbody, i["case_id"])), evfacts)
+    # порядок нумерации — порядок появления в тексте. Граф картотеки читателю не показываем: это рабочий инструмент редакции.
+    plan_fig = []          # (место, ключ для [[график: …]], svg, подпись)
+    mk_svg, mk_cap = fig_market(i["case_id"])
+    if mk_svg:
+        plan_fig.append(("market", "рынок", mk_svg, mk_cap, "data"))
+    for tid, name, src in tool_images(i["case_id"], with_id=True):
+        plan_fig.append(("physics", f"m{tid}", f'<img src="{src}" alt="График расчёта «{E(name)}»">', f"Расчёт редакции: {E(name)}.", ""))
     pr = fig_probabilities(fcs)
     if pr:
-        plan_fig.append(("forecast", pr, "Прогнозы-события: вероятность по оценке редакции. Проверка — после наступления срока."))
+        plan_fig.append(("forecast", "прогнозы", pr, "Наши прогнозы-события: вероятность по оценке редакции. Проверим, когда наступит срок.", ""))
     rg = fig_ranges(fcs)
     if rg:
-        plan_fig.append(("forecast", rg, "Количественные прогнозы: полоса — диапазон P10–P90, точка — центральная оценка."))
-    lb = fig_labels(i["body"])
-    if lb:
-        plan_fig.append(("method", lb, "Из чего сделан выпуск: сколько утверждений помечены как факт, расчёт, прогноз и версия."))
+        plan_fig.append(("forecast", "прогнозы", rg, "Количественные прогнозы: полоса — где окажется значение с вероятностью 80%, точка — наша центральная оценка.", ""))
+
+    def figure(svg, cap, cls=""):
+        return f'<figure{f" class={chr(34)}{cls}{chr(34)}" if cls else ""}>{svg}<figcaption><b>Рис. @@FIG@@.</b> {cap}</figcaption></figure>'
+
+    placed = set()
+
+    def marker(m):          # [[график: рынок]] / [[график: прогнозы]] / [[график: M12]] — Журналист ставит рисунок туда, где о нём речь
+        key = m.group(1).strip().lower()
+        hits = [k for k, f in enumerate(plan_fig) if k not in placed and (f[1] == key or f[1].startswith(key[:5]))]
+        for k in hits:
+            placed.add(k)
+        return "".join(figure(plan_fig[k][2], plan_fig[k][3], plan_fig[k][4]) for k in hits)
+    body_html = re.sub(r"<p>\[\[\s*(?:график|рис(?:унок)?)\s*:?\s*([^\]]{1,40})\]\]</p>", marker, body_html, flags=re.I)
+    secs = split_sections(body_html)
 
     def slot(title):
         t = title.lower()
         if "прогноз" in t:
             return "forecast"
-        if "физик" in t or "арифмет" in t or "модел" in t:
+        if re.search(r"рын|бирж|акци|котиров|деньг|инвест", t):
+            return "market"
+        if re.search(r"физик|арифмет|модел|цифр|счита|расч", t) and "как мы" not in t:
             return "physics"
-        if "начал" in t:
-            return "start"
-        if "считал" in t or "метод" in t:
-            return "method"
         return None
 
-    placed, parts = set(), []
-    for title, h in secs:
+    parts = []
+    tail_at = len(secs)
+    for n, (title, h) in enumerate(secs):
+        if re.search(r"как мы (считали|проверяли)|как проверить|источник", title.lower()) and tail_at == len(secs):
+            tail_at = n
+    for n, (title, h) in enumerate(secs):
+        if n == tail_at:      # всё, что не нашло своего места, — до технических разделов, а не в самом конце
+            parts += [figure(f[2], f[3], f[4]) for k, f in enumerate(plan_fig) if k not in placed]
+            placed.update(range(len(plan_fig)))
         parts.append(h)
-        s = slot(title)
-        if s:
-            for k, (where, svg, cap) in enumerate(plan_fig):
-                if where == s and k not in placed:
-                    parts.append(figure(svg, cap))
+        s_ = slot(title)
+        if s_:
+            for k, f in enumerate(plan_fig):
+                if f[0] == s_ and k not in placed:
+                    parts.append(figure(f[2], f[3], f[4]))
                     placed.add(k)
-    rest = [figure(svg, cap) for k, (where, svg, cap) in enumerate(plan_fig) if k not in placed]
+    rest = [figure(f[2], f[3], f[4]) for k, f in enumerate(plan_fig) if k not in placed]
     article = "".join(parts) + "".join(rest)
     # фотографии со свободной лицензией: первая — на обложку, остальные — в свои разделы
     from . import ajmedia
@@ -554,7 +703,7 @@ def render(iid, offline=False, public=False):
         return str(k)
     article = re.sub(r"@@FIG@@", num, article)
     src_html = ("<h2>Все источники дела</h2><ol class=\"src\">" + "".join(f'<li><a href="{E(u)}">{E(u)}</a></li>' for u in sources if re.match(r"https?://", u)) + "</ol>") if sources else ""
-    title = E(i["title"])
+    title = E(strip_marks(i["title"]))
     trust_strip, trust_sec = trust_parts(i)
     if public:       # открытый сайт редакции: без ссылок в рабочую часть
         links = '<a href="/">← Все выпуски</a><button type="button" id="print" hidden>Печать или PDF</button>'
@@ -572,9 +721,7 @@ def render(iid, offline=False, public=False):
 <div class="mast"><span>А ты знал?</span><span>Журнал расследований · {ru_date(i['published_at'])}</span></div>
 <header class="cover">
 <h1>{title}</h1>
-{f'<p class="lead">{inline(i["lead"])}</p>' if i['lead'] else ''}
-<p class="legendline"><span class="lbl l-fact">факт</span> со ссылкой на источник · <span class="lbl l-calc">расчёт</span> по модели редакции ·
-<span class="lbl l-fc">прогноз</span> с диапазоном и сроком · <span class="lbl l-ver">версия</span> — гипотеза редакции</p>
+{f'<p class="lead">{inline(strip_marks(i["lead"]))}</p>' if i['lead'] else ''}
 {trust_strip}
 </header>
 {hero}
@@ -583,8 +730,10 @@ def render(iid, offline=False, public=False):
 {trust_sec}
 {src_html}
 </article>
-<footer class="colophon">Выпуск подготовили Детектив, Журналист и Ева — ИИ-агенты редакции «А ты знал?» на платформе Лоцман.
-Только открытые источники. Каждое утверждение помечено: факт, расчёт, прогноз или версия. Сохранено {ru_date(time.time())}.</footer>
+<footer class="colophon"><p class="legendline">Маленькие пометки после утверждений: <span class="lbl l-fact">факт</span> — есть ссылка на источник,
+<span class="lbl l-calc">расчёт</span> — посчитала редакция, <span class="lbl l-fc">прогноз</span> — наша оценка с вероятностью и сроком,
+<span class="lbl l-ver">версия</span> — гипотеза, которую мы не можем доказать.</p>
+Выпуск подготовила редакция «А ты знал?»: Ева, Детектив, Журналист, Экономист и Поисковик — ИИ-агенты. Только открытые источники. Сохранено {ru_date(time.time())}.</footer>
 </main>
 {script}
 </body></html>"""
