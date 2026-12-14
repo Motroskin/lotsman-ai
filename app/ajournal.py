@@ -2190,7 +2190,7 @@ TEMPLATE_HEADS = ("с чего мы начали", "что говорит физ
 def style_fixes(d):
     """Редакторская проверка кодом: то, что делает выпуск роботизированным, ловится без ИИ и уходит Журналисту правкой."""
     fixes, body, title = [], d.get("body") or "", d.get("title") or ""
-    codes = re.compile(r"\[\s*[MAQLCE]\d+(?:\.\d+)?(?:\s*[,;]\s*[MAQLCE]\d+(?:\.\d+)?)*\s*\]")
+    codes = re.compile(r"\[\s*[MAQLCEN]\d+(?:\.\d+)?(?:\s*[,;]\s*[MAQLCEN]\d+(?:\.\d+)?)*\s*\]")
     label = r"\[(?:факт|расчёт|расчет|прогноз|версия)\]"
     if re.search(label, title, re.I) or codes.search(title) or len(title) > 120:
         fixes.append("Заголовок: до 100 знаков, без пометок [расчёт] и номеров — это обложка, а не протокол")

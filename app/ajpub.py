@@ -84,7 +84,7 @@ def tg_call(method, fields=None, files=None, token=None, timeout=30):
 def _plain(s):
     s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", s or "")
     s = re.sub(r"\[(факт|расчёт|расчет|прогноз|версия)\]", "", s, flags=re.I)
-    s = re.sub(r"\[\s*[MAQLCE]\d+(?:\.\d+)?(?:\s*[,;]\s*[MAQLCE]\d+(?:\.\d+)?)*\s*\]", "", s)   # внутренние номера улик и моделей
+    s = re.sub(r"\[\s*[MAQLCEN]\d+(?:\.\d+)?(?:\s*[,;]\s*[MAQLCEN]\d+(?:\.\d+)?)*\s*\]", "", s)   # внутренние номера улик и моделей
     s = re.sub(r"\\[()\[\]]", "", s)
     s = re.sub(r"\s+([,.:;!?…])", r"\1", s)
     return re.sub(r"[*_`#>]", "", re.sub(r"\s+", " ", s)).strip()

@@ -34,7 +34,9 @@ def ru_date(ts):
 MATH = re.compile(r"\\\((.+?)\\\)|\\\[(.+?)\\\]|\$\$(.+?)\$\$", re.S)
 MML_TAGS = re.compile(r"<(?!/?(?:math|mrow|mi|mn|mo|ms|mtext|mspace|msub|msup|msubsup|mfrac|msqrt|mroot|mover|munder|munderover|"
                       r"mtable|mtr|mtd|mstyle|mpadded|mphantom|menclose|semantics|annotation|merror)[\s/>])")
-CODES = re.compile(r"\[\s*[MAQLCE]\d+(?:\.\d+)?(?:\s*[,;]\s*[MAQLCE]\d+(?:\.\d+)?)*\s*\]")
+CODE1 = r"[MAQLCEN]\d+(?:\.\d+)?"
+CODES = re.compile(r"\[\s*" + CODE1 + r"(?:\s*(?:[,;]|\bи\b)\s*" + CODE1 + r")*\s*\](?!\()")
+LINK_MD = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 LABEL_RE = r"\[(?:факт|расчёт|расчет|прогноз|версия)(?:#\d+)?\]"
 
 
@@ -55,7 +57,8 @@ def strip_marks(s):
     """Заголовок, лид, обложка: без пометок и внутренних номеров — это витрина, а не протокол."""
     s = re.sub(LABEL_RE, "", s or "", flags=re.I)
     s = CODES.sub("", s)
-    return re.sub(r"\s{2,}", " ", re.sub(r"\s+([,.:;!?…])", r"\1", s)).strip()
+    s = re.sub(r"\s+([,.:;!?…])", r"\1", s)
+    return re.sub(r"\s{2,}", " ", s).strip(" ,;")
 
 
 def humanize(body, case_id=None):
@@ -81,12 +84,22 @@ def humanize(body, case_id=None):
             out.append(line)
             continue
         line = CODES.sub(codes, line)
+        line = LINK_MD.sub(_clean_link, line)
         line = re.sub(r"\(\s*(?:см\.?|по)?\s*\)", "", line)
+        line = re.sub(r"\(\s*(?:и\s*)?[:,;]\s*", "(", line)
         if not st.startswith(("|", "#")):
             line = _move_labels(line)
         line = re.sub(r"[ \t]+([,.:;!?…])", r"\1", line)
         out.append(re.sub(r"(?<=\S) {2,}", " ", line))
     return "\n".join(out)
+
+
+def _clean_link(m):
+    """«[Item 8.01 — N1, E13](url)» → «[Item 8.01](url)»; ссылка из одних номеров → «↗»."""
+    txt = re.sub(r"\s*[—–-]?\s*\b" + CODE1 + r"(?:\s*(?:[,;]|\bи\b)\s*" + CODE1 + r")*\b\s*$", "", m.group(1))
+    txt = re.sub(r"[;,]\s*" + CODE1 + r"\b", "", txt)
+    txt = re.sub(r"^\s*" + CODE1 + r"\b\s*[,;]?", "", txt).strip(" ,;—–-")
+    return f"[{txt or '↗'}]({m.group(2)})"
 
 
 def _move_labels(line):
@@ -936,6 +949,19 @@ def data_figure(lang, body):
         return ""
     if not isinstance(spec, dict):
         return ""
+    for k in ("title", "caption", "note"):
+        if spec.get(k):
+            spec[k] = strip_marks(str(spec[k]))
+    for n in spec.get("nodes") or []:
+        if isinstance(n, dict):
+            for k in ("label", "note"):
+                if n.get(k):
+                    n[k] = strip_marks(re.sub(r"\[[^\]]*$", "", str(n[k])))
+    for e in spec.get("edges") or []:
+        if isinstance(e, dict) and e.get("label"):
+            e["label"] = strip_marks(str(e["label"]))
+    if spec.get("source"):
+        spec["source"] = humanize(strip_marks(str(spec["source"]))).strip(" ,;")
     svg = chart_svg(spec) if lang == "chart" else scheme_svg(spec)
     if not svg:
         return ""
