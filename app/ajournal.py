@@ -359,10 +359,14 @@ def llm(case_id, agent, task, web=False, effort="medium", max_out=16000, want_co
 def api_stop(e):
     """Ошибки, при которых работать дальше бессмысленно, останавливают редакцию с понятной причиной, а не множат сбои дела."""
     msg = str(e).lower()
+    raw = re.sub(r"sk-[\w-]{6,}", "sk-…", str(e))[:220]      # ответ OpenAI как есть — по нему видно настоящую причину
+    if getattr(e, "status_code", None) == 429 and ("insufficient_quota" in msg or "exceeded your current quota" in msg):
+        raise Stop(f"OpenAI не принимает запросы этого ключа: у его организации или проекта кончились деньги или сработал бюджет проекта. "
+                   f"Проверьте баланс и Limits именно той организации и проекта, к которым относится ключ. Ответ OpenAI: {raw}") from e
     if getattr(e, "status_code", None) == 429 and ("spend limit" in msg or "quota" in msg or "billing" in msg):
-        raise Stop("У ключа OpenAI исчерпан лимит расходов, заданный в кабинете OpenAI. Поднимите лимит там — редакция продолжит сама.") from e
+        raise Stop(f"У ключа OpenAI исчерпан лимит расходов. Ответ OpenAI: {raw}") from e
     if getattr(e, "status_code", None) == 401 or "invalid api key" in msg or "incorrect api key" in msg:
-        raise Stop("Ключ OpenAI не принят. Проверьте его в админке.") from e
+        raise Stop(f"Ключ OpenAI не принят. Проверьте его в админке. Ответ OpenAI: {raw}") from e
 
 
 def exam_ask(mk, instructions, question):
